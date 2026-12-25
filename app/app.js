@@ -97,6 +97,7 @@ function showLogin(msg) {
       <div id="lerr"></div>
       <button class="btn pri block" style="margin-top:14px">Sign in</button>
     </form>
+    <p style="text-align:center;margin:12px 0 0"><button class="btn link" id="forgot" type="button">Forgot PIN?</button></p>
     ${DEMO ? `<div class="note" style="margin-top:14px"><b>Demo mode</b> (fake data, nothing is saved).<br>admin / demo-admin<br>staff / demo-staff<br>viewer / demo-view</div>` : ''}
     <p class="mute small" style="text-align:center;margin-top:14px">Every sign-in and every change is recorded with your name.</p></div>`;
   const f = $('#lf');
@@ -105,7 +106,52 @@ function showLogin(msg) {
     try { const d = await doLogin($('#u').value.trim(), $('#p').value); await start(d); }
     catch (err) { $('#lerr').innerHTML = `<div class="err">${esc(err.message)}</div>`; $('#p').value = ''; } finally { b.disabled = false; }
   });
+  $('#forgot').onclick = () => forgotPin($('#u').value.trim());
   $('#u').focus();
+}
+/* Forgot PIN: a 6-digit code goes to the email saved for this login; with it you set a new PIN. */
+async function pubPost(body) {
+  if (DEMO) { if (body.action === 'pin_forgot') return { ok: true, data: { sent: true, msg: 'Demo: the code is 123456.' } }; return body.code === '123456' ? { ok: true, data: { done: true } } : { ok: false, error: 'Wrong code. Check the email and try again.' }; }
+  return rawPost(body);
+}
+function forgotPin(name) {
+  modal(`<h2>Forgot PIN</h2>
+    <p class="mute small">We email a 6-digit code to the address saved for your login. No email saved? Your admin gets a message and can reset your PIN in Admin › Users.</p>
+    <label>Username</label><input id="fu" autocapitalize="none" autocorrect="off" value="${esc(name || '')}">
+    <div id="fstep2" hidden>
+      <div class="note" id="fmsg"></div>
+      <label>6-digit code from the email</label><input id="fc" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+      <label>New PIN (at least 6 characters, not all the same)</label><input id="fp" type="password" autocomplete="new-password">
+      <label>New PIN again</label><input id="fp2" type="password" autocomplete="new-password">
+    </div>
+    <div id="ferr"></div>
+    <div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null" type="button">Cancel</button><button class="btn pri grow" id="fgo" type="button">Send code</button></div>`, {
+    onMount(el, close) {
+      let sent = false;
+      $('#fgo', el).onclick = async () => {
+        const b = $('#fgo', el), u = $('#fu', el).value.trim().toLowerCase(); $('#ferr', el).innerHTML = '';
+        if (!u) { $('#ferr', el).innerHTML = '<div class="err">Enter your username.</div>'; return; }
+        b.disabled = true;
+        try {
+          if (!sent) {
+            const j = await pubPost({ action: 'pin_forgot', username: u });
+            if (!j.ok) throw new Error(j.error);
+            $('#fmsg', el).textContent = j.data.msg; $('#fstep2', el).hidden = false; $('#fu', el).readOnly = true;
+            sent = true; b.textContent = 'Set new PIN'; $('#fc', el).focus();
+          } else {
+            const code = $('#fc', el).value.replace(/\D/g, ''), p1 = $('#fp', el).value;
+            if (code.length !== 6) throw new Error('Type the 6-digit code from the email.');
+            if (p1 !== $('#fp2', el).value) throw new Error('The two new PINs do not match.');
+            const j = await pubPost({ action: 'pin_reset', username: u, code, pin: p1 });
+            if (!j.ok) throw new Error(j.error);
+            close(); toast('PIN changed. Sign in with your new PIN.', 'ok');
+            $('#u').value = u; $('#p').value = ''; $('#p').focus();
+          }
+        } catch (e) { $('#ferr', el).innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+        finally { b.disabled = false; }
+      };
+    }
+  });
 }
 function authLost() { token = null; store.del('mn.sess'); S.user = null; showLogin('Your session ended. Sign in again. Your unsaved bill is kept.'); }
 async function start(d) {
@@ -141,10 +187,22 @@ function go(t) {
 }
 
 /* ------------------------------ catalogue + stock ------------------------------ */
+/* Photos: if the sheet has no photo for a code, use the website's img/p/<code>.jpg when it exists. */
+let photoSet = null;
+async function loadPhotoSet() {
+  if (photoSet) return photoSet;
+  try { photoSet = new Set(await (await fetch(SITE + 'img/p/index.json', { cache: 'no-cache' })).json()); } catch { photoSet = new Set(); }
+  return photoSet;
+}
+function fillPhotos(products) {
+  if (!photoSet) return;
+  (products || []).forEach(p => { if (!p.i) { const k = String(p.c).toUpperCase().replace(/\s+/g, ''); if (photoSet.has(k)) p.i = 'img/p/' + k + '.jpg'; } });
+}
 async function refreshCatalogue(force) {
   try {
-    const d = await call('catalogue', { ver: S.cat?.ver, force: !!force });
-    if (!d.same) { S.cat = { ver: d.ver, products: d.products, top: d.top || [] }; store.set('mn.cat', S.cat); if (S.tab === 'bill') renderTiles(); }
+    const [d] = await Promise.all([call('catalogue', { ver: S.cat?.ver, force: !!force }), loadPhotoSet()]);
+    if (d.same && S.cat && S.cat.products.some(p => !p.i)) { fillPhotos(S.cat.products); S._pmv = -1; if (S.tab === 'bill') renderTiles(); }
+    if (!d.same) { S.cat = { ver: d.ver, products: d.products, top: d.top || [] }; fillPhotos(S.cat.products); store.set('mn.cat', S.cat); if (S.tab === 'bill') renderTiles(); if (S.tab === 'items') screenItems(); }
   } catch (e) { if (e.code !== 'AUTH' && !S.cat) toast('Could not load the product list: ' + e.message, 'bad'); }
 }
 async function refreshStock() {
@@ -793,7 +851,7 @@ async function userModal(u) {
   const r = await modal(`<h2 style="margin-top:0">${edit ? esc(u.name) : 'Add a person'}</h2>
     ${edit ? '' : '<label>Username (small letters, no spaces)</label><input id="un" autocapitalize="none" maxlength="20">'}
     <label>Full name</label><input id="nm" value="${esc(u?.name || '')}" maxlength="40"><label>Role</label><select id="rl">${['staff', 'viewer', 'admin'].map(x => `<option ${u?.role === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
-    <label>Email (for the day-close report, admins only)</label><input id="em" type="email" value="${esc(u?.email || '')}">
+    <label>Email (for 'Forgot PIN' codes; admins also get the day-close report)</label><input id="em" type="email" value="${esc(u?.email || '')}">
     <label>${edit ? 'Reset PIN (leave empty to keep)' : 'PIN / password (6 or more characters)'}</label><input id="pn" type="text" autocomplete="off">
     ${edit ? `<label style="display:flex;gap:8px;align-items:center"><input id="ac" type="checkbox" style="width:auto;min-height:0" ${u.active ? 'checked' : ''}> Can sign in</label>${u.locked ? '<label style="display:flex;gap:8px;align-items:center"><input id="ul" type="checkbox" style="width:auto;min-height:0"> Unlock (too many wrong tries)</label>' : ''}` : ''}
     <div id="ue"></div><div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn ok grow" id="us">${edit ? 'Save' : 'Create'}</button></div>`, {

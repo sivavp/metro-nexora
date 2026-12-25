@@ -187,7 +187,8 @@ async function load() {
   }
   if (!data) { try { data = await (await fetch('data/catalogue.json', { cache: 'no-cache' })).json(); } catch { } }
   if (!data) { $('#grid').innerHTML = '<div class="empty">Could not load the catalogue. Please message us on WhatsApp.</div>'; return; }
-  items = (data.items || []).map(x => ({ c: x.c, n: x.n, k: x.k, p: Number(x.p), a: x.a ? 1 : 0, i: x.i || '' })).filter(x => x.p > 0);
+  let have = new Set(); try { have = new Set(await (await fetch('img/p/index.json', { cache: 'no-cache' })).json()); } catch { }
+  items = (data.items || []).map(x => ({ c: x.c, n: x.n, k: x.k, p: Number(x.p), a: x.a ? 1 : 0, i: x.i || (have.has(String(x.c).toUpperCase()) ? 'img/p/' + String(x.c).toUpperCase() + '.jpg' : '') })).filter(x => x.p > 0);
   $('#upd').textContent = `Prices include GST. Stock as at ${data.updated || 'last update'}. We confirm stock when you order.`;
   $('#sCount').textContent = items.length; const cats = [...new Set(items.map(x => x.k))]; $('#sCats').textContent = cats.length;
   drawCats(); draw(); drawBasket(); ld();

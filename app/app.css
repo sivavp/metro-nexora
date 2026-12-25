@@ -93,3 +93,4 @@ video#cam{width:100%;border-radius:14px;background:#000;aspect-ratio:4/3;object-
 .pill.deal{background:#fff1e6;color:#9a4a12;margin:2px 4px 2px 0}.pill.deal button{border:0;background:none;color:inherit;font-weight:700;padding:0 0 0 4px;cursor:pointer}
 details{margin:10px 0}details summary{cursor:pointer;padding:6px 0}
 table.small td,table.small th{font-size:12px;padding:4px 6px;vertical-align:top}
+.btn.link{background:none;border:0;color:var(--acc,#e8772e);text-decoration:underline;padding:6px;font-weight:600;cursor:pointer}

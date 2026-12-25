@@ -1,6 +1,6 @@
 /* Network first, fall back to cache: you always get the newest version when online,
  * and the app shell still opens if the phone is briefly offline. API calls are never cached. */
-const V = 'mn-shell-v2';
+const V = 'mn-shell-v3';
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(V).then(c => c.addAll(['./', 'app.css', 'app.js', 'mock.js', '../config.js', 'icon.svg', 'vendor/qrcode.js']).catch(() => { }))); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== V).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
