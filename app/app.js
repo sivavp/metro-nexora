@@ -69,18 +69,20 @@ function fail(e) { toast(e.message || 'Something went wrong.', 'bad'); }
 /* Photos: a site path (img/p/MN001.jpg) or a Drive link saved from the app. */
 const SITE = (C.SITE_URL || new URL('../', location.href).href).replace(/\/?$/, '/');
 const imgUrl = i => !i ? '' : /^(https:\/\/|data:image\/)/.test(i) ? i : SITE + i;
-const thumb = (p, cls = 'th') => p?.i ? `<img class="${cls}" src="${esc(imgUrl(p.i))}" loading="lazy" alt="" onerror="this.classList.add('noimg');this.removeAttribute('src')">` : `<span class="${cls} noimg"></span>`;
+const sized = (u, w) => /drive\.google\.com\/thumbnail/.test(u) ? u.replace(/sz=w\d+/, 'sz=w' + w) : u;
+const photosOf = p => (p?.gl?.length ? p.gl : p?.i ? [p.i] : []);
+const thumb = (p, cls = 'th') => p?.i ? `<img class="${cls}" src="${esc(sized(imgUrl(p.i), 200))}" loading="lazy" alt="" onerror="this.classList.add('noimg');this.removeAttribute('src')">` : `<span class="${cls} noimg"></span>`;
 const loaded = {};
 function loadScript(src) { return loaded[src] || (loaded[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { delete loaded[src]; rej(new Error('Could not load ' + src)); }; document.head.append(s); })); }
-/** Phone camera photos are big: shrink to ~800 px JPEG before upload. */
-async function shrinkPhoto(file, max = 800) {
+/** Phone camera photos are big: shrink to 1600 px (clear enough to zoom) JPEG before upload. */
+async function shrinkPhoto(file, max = 1600) {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Could not read that picture.')); i.src = url; });
     const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight)), cv = document.createElement('canvas');
     cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
     const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(img, 0, 0, cv.width, cv.height);
-    return cv.toDataURL('image/jpeg', 0.82);
+    return cv.toDataURL('image/jpeg', 0.85);
   } finally { URL.revokeObjectURL(url); }
 }
 
@@ -315,14 +317,14 @@ function screenBill() {
 }
 function renderResults() {
   const q = $('#q').value, r = search(q);
-  $('#res').innerHTML = !q.trim() ? '' : r.length ? r.map(p => `<div class="it" data-c="${esc(p.c)}">${thumb(p)}<div class="grow"><div class="nm">${esc(p.n)}</div><div class="cd">${esc(p.c)} · ${p.p ? money(p.p) : 'no price'}${p.rk ? ' · ' + esc(p.rk) : ''}</div></div>${stockPill(p)}</div>`).join('') : '<div class="empty">No match. Check the spelling, or add it in Items.</div>';
-  $$('#res .it').forEach(el => el.addEventListener('click', () => addToCart(prodMap()[el.dataset.c.toUpperCase()])));
+  $('#res').innerHTML = !q.trim() ? '' : r.length ? r.map(p => `<div class="it" data-c="${esc(p.c)}">${thumb(p)}<div class="grow"><div class="nm">${esc(p.n)}</div><div class="cd">${esc(p.c)} · ${p.p ? money(p.p) : 'no price'}${p.rk ? ' · ' + esc(p.rk) : ''}</div></div>${stockPill(p)}<button class="info" data-info aria-label="Details and photos">i</button></div>`).join('') : '<div class="empty">No match. Check the spelling, or add it in Items.</div>';
+  $$('#res .it').forEach(el => el.addEventListener('click', e => { const p = prodMap()[el.dataset.c.toUpperCase()]; if (e.target.closest('[data-info]')) itemModal(p); else addToCart(p); }));
   $('#tiles').style.display = q.trim() ? 'none' : '';
 }
 function renderTiles() {
   const box = $('#tiles'); if (!box) return;
   const top = (S.cat?.top || []).map(c => prodMap()[c.toUpperCase()]).filter(Boolean);
-  box.innerHTML = top.length ? `<div class="mute small" style="margin:2px 2px 4px">Quick add: best sellers</div><div class="tiles">${top.map(p => `<button class="tile" data-c="${esc(p.c)}">${p.i ? `<img src="${esc(imgUrl(p.i))}" loading="lazy" alt="">` : ''}<b>${esc(p.n)}</b><span>${money(p.p)}</span></button>`).join('')}</div>` : '';
+  box.innerHTML = top.length ? `<div class="mute small" style="margin:2px 2px 4px">Quick add: best sellers</div><div class="tiles">${top.map(p => `<button class="tile" data-c="${esc(p.c)}">${p.i ? `<img src="${esc(sized(imgUrl(p.i), 300))}" loading="lazy" alt="">` : ''}<b>${esc(p.n)}</b><span>${money(p.p)}</span></button>`).join('')}</div>` : '';
   $$('.tile', box).forEach(el => el.addEventListener('click', () => addToCart(prodMap()[el.dataset.c.toUpperCase()])));
 }
 function addToCart(p, silent) {
@@ -639,15 +641,52 @@ function screenItems() {
 }
 async function itemModal(p) {
   if (!p) return;
-  const st = stockOf(p.c);
-  const a = await modal(`${p.i ? `<img class="bigpic" src="${esc(imgUrl(p.i))}" alt="">` : ''}<h2 style="margin-top:${p.i ? '10px' : '0'}">${esc(p.n)}</h2><div class="mute">${esc(p.c)} · ${esc(p.k || '')}${p.rk ? ' · rack ' + esc(p.rk) : ''}${p.hs ? ' · HSN ' + esc(p.hs) : ''}</div>
+  const st = stockOf(p.c), ph = photosOf(p), adm = isAdmin() && v11();
+  const a = await modal(`<div class="gal">${ph.length ? `<div class="g-strip">${ph.map((u, n) => `<div class="g-slide"><img src="${esc(sized(imgUrl(u), 1600))}" alt="" data-z="${n}"></div>`).join('')}</div>` : '<div class="g-none">No photo yet</div>'}
+    ${ph.length > 1 ? `<div class="g-thumbs">${ph.map((u, n) => `<button data-t="${n}" class="${n ? '' : 'on'}"><img src="${esc(sized(imgUrl(u), 200))}" alt=""></button>`).join('')}</div>` : ''}
+    ${ph.length ? '<div class="mute small" style="text-align:center;margin-top:4px">Tap the photo for full screen · swipe for more views</div>' : ''}</div>
+    <h2 style="margin:10px 0 2px">${esc(p.n)}</h2><div class="mute">${esc(p.c)} · ${esc(p.k || '')}${p.rk ? ' · rack ' + esc(p.rk) : ''}${p.hs ? ' · HSN ' + esc(p.hs) : ''}</div>
+    ${p.d ? `<p class="pdet">${esc(p.d)}</p>` : ''}
     <div class="kpis" style="margin:12px 0"><div class="kpi k4"><small>Price</small><b>${p.p ? money(p.p) : '-'}</b></div><div class="kpi k1"><small>In stock</small><b>${p.x ? '-' : st ?? '?'}</b></div></div>
     <div class="mute small">GST ${p.g}% included in the price${p.x ? '' : ` · reorder at ${p.r}`}</div>
-    <div class="row" style="margin-top:14px">${isAdmin() ? '<button class="btn ghost grow" data-close="edit">Edit</button>' : ''}${canBill() ? '<button class="btn pri grow" data-close="add">Add to bill</button>' : ''}<button class="btn ghost grow" data-close="null">Close</button></div>`);
-  if (a === 'add') { go('bill'); addToCart(p); } else if (a === 'edit') editItemModal(p);
+    ${adm ? `<details class="phman"><summary>Photos (${ph.length} of 6)</summary>
+      <div class="phgrid">${ph.map((u, n) => `<div class="phc"><img src="${esc(sized(imgUrl(u), 200))}" alt="">${n ? `<button class="btn ghost sm" data-main="${n}">Make main</button>` : '<span class="pill">Main</span>'}<button class="btn ghost sm" data-drop="${n}">Remove</button></div>`).join('')}</div>
+      ${ph.length < 6 ? `<div class="row"><label class="btn ghost sm grow" style="text-align:center;margin:0">Take photo<input type="file" accept="image/*" capture="environment" data-addph hidden></label><label class="btn ghost sm grow" style="text-align:center;margin:0">From gallery<input type="file" accept="image/*" data-addph hidden></label></div>` : ''}
+      <div class="mute small" style="margin-top:6px">Use photos you took or got from your supplier. Photos are saved in HD (up to 1600 px).</div><div id="phmsg"></div></details>` : ''}
+    <div class="row" style="margin-top:14px">${isAdmin() ? '<button class="btn ghost grow" data-close="edit">Edit</button>' : ''}${canBill() ? '<button class="btn pri grow" data-close="add">Add to bill</button>' : ''}<button class="btn ghost grow" data-close="null">Close</button></div>`, {
+    onMount(el, close) {
+      const strip = $('.g-strip', el);
+      $$('[data-t]', el).forEach(b => b.onclick = () => strip.scrollTo({ left: strip.clientWidth * +b.dataset.t, behavior: 'smooth' }));
+      strip?.addEventListener('scroll', () => { const n = Math.round(strip.scrollLeft / strip.clientWidth); $$('[data-t]', el).forEach(b => b.classList.toggle('on', +b.dataset.t === n)); }, { passive: true });
+      $$('[data-z]', el).forEach(img => img.onclick = () => zoomView(ph.map(u => sized(imgUrl(u), 1600)), +img.dataset.z));
+      const upd = async (body, label) => {
+        $('#phmsg', el).innerHTML = `<div class="note">${esc(label)}...</div>`;
+        try { await call('product_update', Object.assign({ code: p.c, reason: 'Photos updated in the app' }, body)); close('photos'); }
+        catch (e) { $('#phmsg', el).innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+      };
+      $$('[data-main]', el).forEach(b => b.onclick = () => upd({ mainPhoto: +b.dataset.main }, 'Saving'));
+      $$('[data-drop]', el).forEach(b => b.onclick = async () => { if (await askYes('Remove this photo?', 'The photo file stays in Drive; it is only taken off this product.', 'Remove')) upd({ dropPhoto: +b.dataset.drop }, 'Removing'); });
+      $$('[data-addph]', el).forEach(inp => inp.onchange = async () => { const f = inp.files?.[0]; if (!f) return; try { upd({ addPhoto: await shrinkPhoto(f) }, 'Uploading photo'); } catch (e) { toast(e.message, 'bad'); } });
+    }
+  });
+  if (a === 'add') { go('bill'); addToCart(p); }
+  else if (a === 'edit') editItemModal(p);
+  else if (a === 'photos') { toast('Photos saved.', 'ok'); await refreshCatalogue(true); itemModal(prodMap()[p.c.toUpperCase()]); }
+}
+/* Full-screen photo: tap to zoom in/out, drag to look around, arrows for other views. */
+function zoomView(list, n) {
+  const z = document.createElement('div'); z.className = 'zv';
+  z.innerHTML = `<div class="zv-scroll"><img alt=""></div><button class="zv-x" aria-label="Close">✕</button>${list.length > 1 ? '<button class="zv-a zv-p" aria-label="Previous">‹</button><button class="zv-a zv-nx" aria-label="Next">›</button>' : ''}<div class="zv-n"></div>`;
+  const set = () => { $('img', z).src = list[n]; $('.zv-n', z).textContent = list.length > 1 ? (n + 1) + ' / ' + list.length : 'Tap to zoom'; z.classList.remove('in'); };
+  document.body.append(z); set();
+  $('.zv-x', z).onclick = () => z.remove();
+  $('.zv-p', z)?.addEventListener('click', () => { n = (n - 1 + list.length) % list.length; set(); });
+  $('.zv-nx', z)?.addEventListener('click', () => { n = (n + 1) % list.length; set(); });
+  const sc = $('.zv-scroll', z);
+  $('img', z).onclick = e => { const r = e.target.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height; z.classList.toggle('in'); if (z.classList.contains('in')) requestAnimationFrame(() => { sc.scrollLeft = fx * sc.scrollWidth - sc.clientWidth / 2; sc.scrollTop = fy * sc.scrollHeight - sc.clientHeight / 2; }); };
 }
 function photoField(p) {
-  return `<label>Photo</label><div class="row photo"><span class="pv">${p?.i ? `<img src="${esc(imgUrl(p.i))}" alt="">` : '<span class="mute small">No photo</span>'}</span>
+  return `<label>${p ? 'Main photo (more views: open the item › Photos)' : 'Photo'}</label><div class="row photo"><span class="pv">${p?.i ? `<img src="${esc(imgUrl(p.i))}" alt="">` : '<span class="mute small">No photo</span>'}</span>
     <div class="grow"><label class="btn ghost sm block" style="margin:0 0 6px;text-align:center;color:var(--navy)">Take photo<input type="file" accept="image/*" capture="environment" data-ph hidden></label>
     <label class="btn ghost sm block" style="margin:0;text-align:center;color:var(--navy)">Choose from gallery<input type="file" accept="image/*" data-ph hidden></label></div></div>`;
 }
@@ -695,6 +734,7 @@ async function editItemModal(p) {
   const st = stockOf(p.c);
   let ph;
   const r = await modal(`<h2 style="margin-top:0">Edit ${esc(p.c)}</h2>${fieldsForItem(p)}
+    ${v11() ? `<label>Details for customers (optional: material, size, age, what is in the box)</label><textarea id="f_det" rows="3" maxlength="600">${esc(p.d || '')}</textarea>` : ''}
     ${v11() && !p.x ? `<label>Counted stock now (optional) · system shows ${st ?? '?'}</label><input id="f_cnt" inputmode="numeric" placeholder="leave empty if not counted">` : ''}
     <label>Reason for this change (required)</label><input id="f_why" placeholder="e.g. supplier price rise, shelf count"><div id="fe"></div>
     <div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn pri grow" id="fs">Save change</button></div>`, {
@@ -708,6 +748,7 @@ async function editItemModal(p) {
         if ($('#f_rack', el)) {
           const rk = $('#f_rack', el).value.trim(), hs = $('#f_hsn', el).value.trim();
           if (rk !== (p.rk || '')) body.rack = rk; if (hs !== (p.hs || '')) body.hsn = hs; if (ph.data) body.photo = ph.data;
+          const dt = $('#f_det', el)?.value.trim(); if (dt != null && dt !== (p.d || '')) body.details = dt;
           const cnt = $('#f_cnt', el)?.value.trim(); if (cnt) { if (!/^\d+$/.test(cnt)) return show('Counted stock must be a whole number.'); if (+cnt !== st) body.count = +cnt; }
         }
         if (body.reason.trim().length < 3) return show('Write the reason.'); if (Object.keys(body).length < 3) return show('Nothing was changed.');

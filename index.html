@@ -95,6 +95,29 @@ footer{background:#0d1530;color:#aeb6cc;padding:30px 0 90px;font-size:14px}foote
 .q{display:flex;align-items:center;border:1.5px solid var(--line);border-radius:999px;overflow:hidden}.q button{width:34px;height:34px;border:0;background:#fff;font-size:18px;cursor:pointer}.q span{min-width:26px;text-align:center;font-weight:700}
 .note{font-size:12.5px;color:var(--mute)}
 .panel textarea,.panel input{width:100%;border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;font:inherit}
+.card .pic,.card h3[data-view]{cursor:pointer}.card h3[data-view]:hover{text-decoration:underline}
+.pv-back{position:fixed;inset:0;background:rgba(10,18,40,.6);z-index:60;display:flex;align-items:flex-end;justify-content:center;animation:fadeIn .15s}
+@media(min-width:760px){.pv-back{align-items:center}}
+.pv-sheet{background:#fff;width:100%;max-width:560px;max-height:94vh;overflow:auto;border-radius:18px 18px 0 0;position:relative}
+@media(min-width:760px){.pv-sheet{border-radius:18px}}
+.pv-x{position:absolute;top:10px;right:10px;z-index:2;width:38px;height:38px;border-radius:50%;border:0;background:rgba(255,255,255,.92);font-size:18px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.2)}
+.pv-strip{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;background:#f4f5f8}.pv-strip::-webkit-scrollbar{display:none}
+.pv-slide{flex:0 0 100%;scroll-snap-align:center;aspect-ratio:1/1;max-height:62vh;display:grid;place-items:center}
+.pv-slide img{width:100%;height:100%;object-fit:contain;cursor:zoom-in;background:#fff}.pv-none{font-size:90px}
+.pv-thumbs{display:flex;gap:8px;padding:10px 16px 0;overflow-x:auto}.pv-thumbs button{flex:0 0 58px;height:58px;padding:0;border:2px solid #dde1ea;border-radius:10px;overflow:hidden;background:#fff;cursor:pointer}.pv-thumbs button.on{border-color:#e8772e}.pv-thumbs img{width:100%;height:100%;object-fit:cover}
+.pv-hint{font-size:12px;color:#7a8296;text-align:center;padding-top:6px}
+.pv-body{padding:12px 18px 20px}.pv-body .tag{display:inline-block;font-size:12px;font-weight:800;padding:3px 10px;border-radius:999px;background:#e6f5f1;color:var(--teal)}.pv-body .tag.out{background:#fbecea}.pv-body h2{margin:8px 0 4px;font-size:20px;line-height:1.3}.pv-d{white-space:pre-line;color:#3a4256;line-height:1.55;margin:10px 0}
+.pv-price{font-size:26px;font-weight:800;margin:10px 0}.pv-price small{font-size:13px;font-weight:500;color:#7a8296}
+.pv-act{display:flex;gap:10px;flex-wrap:wrap}.pv-act .btn{flex:1 1 180px;justify-content:center;text-align:center}
+.btn.wa{background:#1fa855;color:#fff}
+.zv{position:fixed;inset:0;background:#000;z-index:70}.zv-scroll{position:absolute;inset:0;overflow:auto;display:grid;place-items:center}
+.zv img{max-width:100vw;max-height:100vh;object-fit:contain;cursor:zoom-in;display:block}
+.zv.in .zv-scroll{display:block}.zv.in img{max-width:none;max-height:none;width:250vw;cursor:zoom-out}
+@media(min-width:900px){.zv.in img{width:200vw}}
+.zv-x{position:fixed;top:12px;right:12px;width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.18);color:#fff;font-size:20px;cursor:pointer}
+.zv-a{position:fixed;top:50%;transform:translateY(-50%);width:46px;height:64px;border:0;background:rgba(255,255,255,.15);color:#fff;font-size:34px;cursor:pointer;border-radius:10px}.zv-p{left:8px}.zv-nx{right:8px}
+.zv-n{position:fixed;bottom:16px;left:0;right:0;text-align:center;color:#fff;font-size:14px}.zv-tip{position:fixed;top:20px;left:16px;color:rgba(255,255,255,.7);font-size:13px}.zv.in .zv-tip{display:none}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
 </style>
 </head>
 <body>
@@ -188,10 +211,63 @@ async function load() {
   if (!data) { try { data = await (await fetch('data/catalogue.json', { cache: 'no-cache' })).json(); } catch { } }
   if (!data) { $('#grid').innerHTML = '<div class="empty">Could not load the catalogue. Please message us on WhatsApp.</div>'; return; }
   let have = new Set(); try { have = new Set(await (await fetch('img/p/index.json', { cache: 'no-cache' })).json()); } catch { }
-  items = (data.items || []).map(x => ({ c: x.c, n: x.n, k: x.k, p: Number(x.p), a: x.a ? 1 : 0, i: x.i || (have.has(String(x.c).toUpperCase()) ? 'img/p/' + String(x.c).toUpperCase() + '.jpg' : '') })).filter(x => x.p > 0);
+  items = (data.items || []).map(x => ({ c: x.c, n: x.n, k: x.k, p: Number(x.p), a: x.a ? 1 : 0, i: x.i || (have.has(String(x.c).toUpperCase()) ? 'img/p/' + String(x.c).toUpperCase() + '.jpg' : ''), gl: x.gl || null, d: x.d || '' })).filter(x => x.p > 0);
   $('#upd').textContent = `Prices include GST. Stock as at ${data.updated || 'last update'}. We confirm stock when you order.`;
   $('#sCount').textContent = items.length; const cats = [...new Set(items.map(x => x.k))]; $('#sCats').textContent = cats.length;
   drawCats(); draw(); drawBasket(); ld();
+}
+function addOne(c) { basket[c] = { q: (basket[c]?.q || 0) + 1 }; save(); drawBasket(); }
+/* Photos: Drive links can be asked for at any size; site photos are used as they are. */
+const big = u => /drive\.google\.com\/thumbnail/.test(u) ? u.replace(/sz=w\d+/, 'sz=w1600') : u;
+const photosOf = x => (x.gl && x.gl.length ? x.gl : x.i ? [x.i] : []);
+function showItem(code) {
+  const x = items.find(i => i.c === code); if (!x) return;
+  const ph = photosOf(x), box = document.createElement('div');
+  box.className = 'pv-back'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', x.n);
+  box.innerHTML = `<div class="pv-sheet">
+    <button class="pv-x" aria-label="Close">✕</button>
+    <div class="pv-strip">${ph.length ? ph.map((u, n) => `<div class="pv-slide"><img src="${esc(big(u))}" alt="${esc(x.n)}${ph.length > 1 ? ' view ' + (n + 1) : ''}" data-z="${n}"></div>`).join('') : `<div class="pv-slide pv-none">${ICON[x.k] || '🛍️'}</div>`}</div>
+    ${ph.length > 1 ? `<div class="pv-thumbs">${ph.map((u, n) => `<button data-t="${n}" class="${n ? '' : 'on'}" aria-label="View ${n + 1}"><img src="${esc(u)}" alt=""></button>`).join('')}</div>` : ''}
+    ${ph.length ? '<div class="pv-hint">Tap the photo to see it full screen</div>' : ''}
+    <div class="pv-body">
+      <span class="tag ${x.a ? '' : 'out'}">${x.a ? 'In stock' : 'Ask us'}</span>
+      <h2>${esc(x.n)}</h2>
+      <div class="code">${esc(x.k)} · Code ${esc(x.c)}</div>
+      ${x.d ? `<p class="pv-d">${esc(x.d)}</p>` : ''}
+      <div class="pv-price">${money(x.p)} <small>incl. GST</small></div>
+      <div class="pv-act"><button class="btn dark" data-add>${basket[x.c] ? 'Add one more (' + basket[x.c].q + ')' : 'Add to my list'}</button>
+      <a class="btn wa" target="_blank" rel="noopener" href="${wa(`Hi Metro Nexora, I'm interested in ${x.n} (${x.c}, ${money(x.p)}). Is it available?`)}">Ask on WhatsApp</a></div>
+    </div></div>`;
+  document.body.append(box); document.body.style.overflow = 'hidden';
+  const close = () => { box.remove(); document.body.style.overflow = ''; document.removeEventListener('keydown', esc_); };
+  const esc_ = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', esc_);
+  box.addEventListener('click', e => { if (e.target === box) close(); });
+  box.querySelector('.pv-x').onclick = close; box.querySelector('.pv-x').focus();
+  const strip = box.querySelector('.pv-strip');
+  box.querySelectorAll('[data-t]').forEach(b => b.onclick = () => strip.scrollTo({ left: strip.clientWidth * +b.dataset.t, behavior: 'smooth' }));
+  strip.addEventListener('scroll', () => { const n = Math.round(strip.scrollLeft / strip.clientWidth); box.querySelectorAll('[data-t]').forEach(b => b.classList.toggle('on', +b.dataset.t === n)); }, { passive: true });
+  box.querySelectorAll('[data-z]').forEach(img => img.onclick = () => zoomView(ph.map(big), +img.dataset.z, x.n));
+  box.querySelector('[data-add]').onclick = e => { addOne(x.c); e.target.textContent = 'Added (' + basket[x.c].q + ') · add one more'; draw(); };
+}
+/* Full-screen photo: tap to zoom in and out, drag to look around, arrows for other views. */
+function zoomView(list, n, name) {
+  const z = document.createElement('div'); z.className = 'zv';
+  const set = () => { z.querySelector('img').src = list[n]; z.querySelector('.zv-n').textContent = list.length > 1 ? (n + 1) + ' / ' + list.length : ''; z.classList.remove('in'); };
+  z.innerHTML = `<div class="zv-scroll"><img alt="${esc(name)}"></div><button class="zv-x" aria-label="Close">✕</button>${list.length > 1 ? '<button class="zv-a zv-p" aria-label="Previous">‹</button><button class="zv-a zv-nx" aria-label="Next">›</button>' : ''}<div class="zv-n"></div><div class="zv-tip">Tap to zoom</div>`;
+  document.body.append(z); set();
+  const close = () => { z.remove(); document.removeEventListener('keydown', key, true); };
+  const key = e => { if (['Escape', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.stopImmediatePropagation(); if (e.key === 'Escape') close(); if (e.key === 'ArrowRight' && list.length > 1) { n = (n + 1) % list.length; set(); } if (e.key === 'ArrowLeft' && list.length > 1) { n = (n - 1 + list.length) % list.length; set(); } };
+  document.addEventListener('keydown', key, true);
+  z.querySelector('.zv-x').onclick = close;
+  z.querySelector('.zv-p')?.addEventListener('click', () => { n = (n - 1 + list.length) % list.length; set(); });
+  z.querySelector('.zv-nx')?.addEventListener('click', () => { n = (n + 1) % list.length; set(); });
+  const sc = z.querySelector('.zv-scroll');
+  z.querySelector('img').onclick = e => {
+    const r = e.target.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+    z.classList.toggle('in');
+    if (z.classList.contains('in')) requestAnimationFrame(() => { sc.scrollLeft = fx * sc.scrollWidth - sc.clientWidth / 2; sc.scrollTop = fy * sc.scrollHeight - sc.clientHeight / 2; });
+  };
 }
 function drawCats() {
   const cnt = {}; items.forEach(x => cnt[x.k] = (cnt[x.k] || 0) + 1);
@@ -208,9 +284,10 @@ function filtered() {
 function draw() {
   const r = filtered();
   $('#count').textContent = r.length ? `${r.length} product${r.length > 1 ? 's' : ''}` : '';
-  $('#grid').innerHTML = r.length ? r.slice(0, shown).map(x => `<article class="card"><div class="pic" style="background:${TINT[hash(x.k) % TINT.length]}">${x.i ? `<img src="${esc(/^https:/.test(x.i) ? x.i : x.i)}" alt="${esc(x.n)}" loading="lazy" onerror="this.remove()">` : ''}${ICON[x.k] || '🛍️'}<span class="tag ${x.a ? '' : 'out'}">${x.a ? 'In stock' : 'Ask us'}</span></div><div class="body"><h3>${esc(x.n)}</h3><div class="code">${esc(x.k)} · ${esc(x.c)}</div><div class="row"><span class="price">${money(x.p)}</span><button class="add" data-c="${esc(x.c)}">${basket[x.c] ? 'Added ' + basket[x.c].q : 'Add'}</button></div></div></article>`).join('') : '<div class="empty">Nothing matches. Try another word, or <a href="#" id="askWa">ask us on WhatsApp</a>.</div>';
+  $('#grid').innerHTML = r.length ? r.slice(0, shown).map(x => `<article class="card" data-c="${esc(x.c)}"><div class="pic" data-view="${esc(x.c)}" role="button" tabindex="0" aria-label="View ${esc(x.n)}" style="background:${TINT[hash(x.k) % TINT.length]}">${x.i ? `<img src="${esc(/^https:/.test(x.i) ? x.i : x.i)}" alt="${esc(x.n)}" loading="lazy" onerror="this.remove()">` : ''}${ICON[x.k] || '🛍️'}<span class="tag ${x.a ? '' : 'out'}">${x.a ? 'In stock' : 'Ask us'}</span></div><div class="body"><h3 data-view="${esc(x.c)}" role="button" tabindex="0">${esc(x.n)}</h3><div class="code">${esc(x.k)} · ${esc(x.c)}</div><div class="row"><span class="price">${money(x.p)}</span><button class="add" data-c="${esc(x.c)}">${basket[x.c] ? 'Added ' + basket[x.c].q : 'Add'}</button></div></div></article>`).join('') : '<div class="empty">Nothing matches. Try another word, or <a href="#" id="askWa">ask us on WhatsApp</a>.</div>';
   $('#more').hidden = r.length <= shown;
-  document.querySelectorAll('.add[data-c]').forEach(b => b.addEventListener('click', () => { const it = items.find(x => x.c === b.dataset.c); basket[it.c] = { q: (basket[it.c]?.q || 0) + 1 }; save(); b.textContent = 'Added ' + basket[it.c].q; drawBasket(); }));
+  document.querySelectorAll('.add[data-c]').forEach(b => b.addEventListener('click', () => { addOne(b.dataset.c); b.textContent = 'Added ' + basket[b.dataset.c].q; }));
+  document.querySelectorAll('[data-view]').forEach(el => { const open = () => showItem(el.dataset.view); el.addEventListener('click', open); el.addEventListener('keydown', e => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), open())); });
   const a = $('#askWa'); if (a) a.href = wa(`Hi! I am looking for: ${$('#q').value}`);
 }
 function drawBasket() {

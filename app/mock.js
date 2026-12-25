@@ -115,7 +115,13 @@
       if (p.category != null && p.category !== x.k) { ch.category = [x.k, p.category]; x.k = p.category; }
       if (p.rack != null && p.rack !== x.rk) { ch.rack = [x.rk, p.rack]; x.rk = p.rack; }
       if (p.hsn != null && p.hsn !== x.hs) { ch.hsn = [x.hs, p.hsn]; x.hs = p.hsn; }
-      if (p.photo) { ch.photo = ['', 'new']; x.i = p.photo; }
+      if (p.details != null && p.details !== (x.d || '')) { ch.details = [x.d || '', p.details]; x.d = p.details; }
+      { const gl = x.gl ? x.gl.slice() : x.i ? [x.i] : [], old = gl.join('|');
+        if (p.photo) { if (gl.length) gl[0] = p.photo; else gl.push(p.photo); }
+        if (p.addPhoto) { if (gl.length >= 6) throw Object.assign(new Error('Up to 6 photos per product. Remove one first.'), { code: 'BAD' }); gl.push(p.addPhoto); }
+        if (p.dropPhoto != null) gl.splice(+p.dropPhoto, 1);
+        if (p.mainPhoto != null) gl.unshift(gl.splice(+p.mainPhoto, 1)[0]);
+        if (gl.join('|') !== old) { ch.photos = [old, gl.join('|')]; x.gl = gl.length > 1 ? gl : undefined; x.i = gl[0] || ''; } }
       if (p.count != null) { ch['stock count'] = [state.stock[x.c], p.count]; state.stock[x.c] = p.count; }
       if (!Object.keys(ch).length) err('Nothing was changed.'); state.ver++; log(u, 'PRODUCT_EDIT', p.code, { why: p.reason, changes: ch }); return { code: p.code, changes: ch };
     },
