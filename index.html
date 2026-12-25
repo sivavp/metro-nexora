@@ -27,7 +27,7 @@ header.nav{position:sticky;top:0;z-index:20;background:rgba(20,33,61,.94);backdr
 .nav .wrap{display:flex;align-items:center;justify-content:space-between;height:62px}
 .logo{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.04em;text-decoration:none}
 .nav nav{display:flex;gap:22px;align-items:center}.nav nav a{text-decoration:none;font-weight:600;font-size:15px;opacity:.9}.nav nav a:hover{opacity:1;color:var(--orange2)}
-@media(max-width:700px){.nav nav a.hide-s{display:none}.nav nav a[href="#visit"]{display:none}.nav nav{gap:10px}.nav nav a{white-space:nowrap}.nav .wrap{height:58px}.logo{font-size:13px}}
+@media(max-width:700px){.nav nav a.hide-s{display:none}.nav nav{gap:12px}.logo{font-size:14px}}
 .hero{position:relative;background:radial-gradient(1000px 500px at 85% -10%,#2b4378 0,transparent 60%),radial-gradient(700px 400px at 0 110%,#7a3a14 0,transparent 55%),var(--navy);color:#fff;overflow:hidden}
 .hero .wrap{display:grid;grid-template-columns:1.1fr .9fr;gap:30px;align-items:center;padding-top:64px;padding-bottom:72px}
 @media(max-width:820px){.hero .wrap{grid-template-columns:1fr;padding-top:40px;padding-bottom:48px}}
@@ -65,7 +65,7 @@ h2.sec{font-size:clamp(26px,3.6vw,38px);margin:0 0 6px;letter-spacing:-.01em}.su
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px}
 .card{background:#fff;border:1.5px solid var(--line);border-radius:var(--r);overflow:hidden;display:flex;flex-direction:column;transition:.15s}
 .card:hover{box-shadow:0 14px 30px rgba(20,33,61,.12);transform:translateY(-3px)}
-.card .pic{height:110px;display:grid;place-items:center;font-size:46px;position:relative}
+.card .pic{height:150px;display:grid;place-items:center;font-size:46px;position:relative;overflow:hidden}.card .pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#fff}.card .pic .tag{z-index:1}
 .card .tag{position:absolute;top:8px;left:8px;font-size:11px;font-weight:800;padding:3px 9px;border-radius:999px;background:#fff;color:var(--teal)}
 .card .tag.out{color:#b3402f}
 .card .body{padding:12px 14px 14px;display:flex;flex-direction:column;gap:6px;flex:1}
@@ -187,7 +187,7 @@ async function load() {
   }
   if (!data) { try { data = await (await fetch('data/catalogue.json', { cache: 'no-cache' })).json(); } catch { } }
   if (!data) { $('#grid').innerHTML = '<div class="empty">Could not load the catalogue. Please message us on WhatsApp.</div>'; return; }
-  items = (data.items || []).map(x => ({ c: x.c, n: x.n, k: x.k, p: Number(x.p), a: x.a ? 1 : 0 })).filter(x => x.p > 0);
+  items = (data.items || []).map(x => ({ c: x.c, n: x.n, k: x.k, p: Number(x.p), a: x.a ? 1 : 0, i: x.i || '' })).filter(x => x.p > 0);
   $('#upd').textContent = `Prices include GST. Stock as at ${data.updated || 'last update'}. We confirm stock when you order.`;
   $('#sCount').textContent = items.length; const cats = [...new Set(items.map(x => x.k))]; $('#sCats').textContent = cats.length;
   drawCats(); draw(); drawBasket(); ld();
@@ -207,7 +207,7 @@ function filtered() {
 function draw() {
   const r = filtered();
   $('#count').textContent = r.length ? `${r.length} product${r.length > 1 ? 's' : ''}` : '';
-  $('#grid').innerHTML = r.length ? r.slice(0, shown).map(x => `<article class="card"><div class="pic" style="background:${TINT[hash(x.k) % TINT.length]}">${ICON[x.k] || '🛍️'}<span class="tag ${x.a ? '' : 'out'}">${x.a ? 'In stock' : 'Ask us'}</span></div><div class="body"><h3>${esc(x.n)}</h3><div class="code">${esc(x.k)} · ${esc(x.c)}</div><div class="row"><span class="price">${money(x.p)}</span><button class="add" data-c="${esc(x.c)}">${basket[x.c] ? 'Added ' + basket[x.c].q : 'Add'}</button></div></div></article>`).join('') : '<div class="empty">Nothing matches. Try another word, or <a href="#" id="askWa">ask us on WhatsApp</a>.</div>';
+  $('#grid').innerHTML = r.length ? r.slice(0, shown).map(x => `<article class="card"><div class="pic" style="background:${TINT[hash(x.k) % TINT.length]}">${x.i ? `<img src="${esc(/^https:/.test(x.i) ? x.i : x.i)}" alt="${esc(x.n)}" loading="lazy" onerror="this.remove()">` : ''}${ICON[x.k] || '🛍️'}<span class="tag ${x.a ? '' : 'out'}">${x.a ? 'In stock' : 'Ask us'}</span></div><div class="body"><h3>${esc(x.n)}</h3><div class="code">${esc(x.k)} · ${esc(x.c)}</div><div class="row"><span class="price">${money(x.p)}</span><button class="add" data-c="${esc(x.c)}">${basket[x.c] ? 'Added ' + basket[x.c].q : 'Add'}</button></div></div></article>`).join('') : '<div class="empty">Nothing matches. Try another word, or <a href="#" id="askWa">ask us on WhatsApp</a>.</div>';
   $('#more').hidden = r.length <= shown;
   document.querySelectorAll('.add[data-c]').forEach(b => b.addEventListener('click', () => { const it = items.find(x => x.c === b.dataset.c); basket[it.c] = { q: (basket[it.c]?.q || 0) + 1 }; save(); b.textContent = 'Added ' + basket[it.c].q; drawBasket(); }));
   const a = $('#askWa'); if (a) a.href = wa(`Hi! I am looking for: ${$('#q').value}`);

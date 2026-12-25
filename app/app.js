@@ -40,9 +40,9 @@ async function doLogin(username, pin) {
 /* ------------------------------ state ------------------------------ */
 const S = {
   user: null, config: null, cat: store.get('mn.cat', null), stock: { s: {} }, tab: 'bill',
-  cart: store.get('mn.cart', null) || newCart(), bills: [], customers: [], notice: ''
+  cart: Object.assign(newCart(), store.get('mn.cart', null) || {}), bills: [], customers: [], notice: ''
 };
-function newCart() { return { cid: uid(), type: 'Sale', mode: '', customer: '', phone: '', lines: [], force: {} }; }
+function newCart() { return { cid: uid(), type: 'Sale', mode: '', split: false, pays: [], deals: [], final: '', customer: '', phone: '', lines: [], force: {} }; }
 const saveCart = () => store.set('mn.cart', S.cart);
 const prodMap = () => { if (!S._pm || S._pmv !== S.cat?.ver) { S._pm = {}; (S.cat?.products || []).forEach(p => S._pm[p.c.toUpperCase()] = p); S._pmv = S.cat?.ver; } return S._pm; };
 const stockOf = c => S.stock.s?.[c];
@@ -66,6 +66,23 @@ const askYes = (title, msg, yes = 'Yes, continue') => modal(`<h2 style="margin-t
 function busyBtn(btn, fn) { return async (...a) => { if (btn.disabled) return; btn.disabled = true; const old = btn.textContent; btn.textContent = 'Please wait...'; try { return await fn(...a); } finally { btn.disabled = false; btn.textContent = old; } }; }
 function beep() { try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(); o.frequency.value = 1100; o.connect(a.destination); o.start(); setTimeout(() => { o.stop(); a.close(); }, 90); navigator.vibrate?.(40); } catch { } }
 function fail(e) { toast(e.message || 'Something went wrong.', 'bad'); }
+/* Photos: a site path (img/p/MN001.jpg) or a Drive link saved from the app. */
+const SITE = (C.SITE_URL || new URL('../', location.href).href).replace(/\/?$/, '/');
+const imgUrl = i => !i ? '' : /^(https:\/\/|data:image\/)/.test(i) ? i : SITE + i;
+const thumb = (p, cls = 'th') => p?.i ? `<img class="${cls}" src="${esc(imgUrl(p.i))}" loading="lazy" alt="" onerror="this.classList.add('noimg');this.removeAttribute('src')">` : `<span class="${cls} noimg"></span>`;
+const loaded = {};
+function loadScript(src) { return loaded[src] || (loaded[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { delete loaded[src]; rej(new Error('Could not load ' + src)); }; document.head.append(s); })); }
+/** Phone camera photos are big: shrink to ~800 px JPEG before upload. */
+async function shrinkPhoto(file, max = 800) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Could not read that picture.')); i.src = url; });
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight)), cv = document.createElement('canvas');
+    cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
+    const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(img, 0, 0, cv.width, cv.height);
+    return cv.toDataURL('image/jpeg', 0.82);
+  } finally { URL.revokeObjectURL(url); }
+}
 
 /* ------------------------------ login ------------------------------ */
 function showLogin(msg) {
@@ -164,6 +181,59 @@ function stockPill(p) {
   return s <= 0 ? '<span class="pill out">Out</span>' : s <= (p.r || 2) ? `<span class="pill low">${s} left</span>` : `<span class="pill ok">${s}</span>`;
 }
 
+/* ------------------------------ money engine (same rules as the server, worked in paise) ------------------------------ */
+const P = x => Math.round(Number(x || 0) * 100);
+const rs = p => money(p / 100);
+function spread(totalP, w) {
+  let sum = w.reduce((a, b) => a + Math.max(0, b), 0); if (sum <= 0) { w = w.map(() => 1); sum = w.length; }
+  const out = [], rem = []; let acc = 0;
+  w.forEach((x, i) => { const e = totalP * Math.max(0, x) / sum, f = Math.floor(e); out.push(f); acc += f; rem.push([e - f, i]); });
+  rem.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (let k = 0; k < totalP - acc; k++) out[rem[k % rem.length][1]]++;
+  return out;
+}
+/** Every figure on the bill, after combos and the round figure. The server repeats this and has the last word. */
+function priced() {
+  const c = S.cart;
+  const L = c.lines.map(l => ({ l, listP: P(l.qty * l.list), amtP: P(l.qty * l.rate), deal: null }));
+  (c.deals || []).forEach(d => {
+    const idx = d.codes.map(code => L.findIndex(x => x.l.code === code)).filter(i => i >= 0); if (!idx.length) return;
+    const parts = spread(P(d.total), idx.map(i => L[i].amtP)); idx.forEach((i, j) => { L[i].amtP = parts[j]; L[i].deal = d; });
+  });
+  let totP = L.reduce((a, x) => a + x.amtP, 0); const beforeRound = totP;
+  if (c.final !== '' && c.final != null && P(c.final) > 0 && P(c.final) !== totP) { const parts = spread(P(c.final), L.map(x => x.amtP)); L.forEach((x, i) => { x.amtP = parts[i]; x.rounded = true; }); totP = P(c.final); }
+  let gst = 0; L.forEach(x => { gst += (x.amtP / 100) * x.l.g / (100 + x.l.g); });
+  const listP = L.reduce((a, x) => a + x.listP, 0);
+  const over = isAdmin() ? [] : L.filter(x => !x.l.x && x.listP > 0 && x.amtP < x.listP * (1 - (S.config.maxDisc + 0.5) / 100));
+  return { L, totP, beforeRound, tot: totP / 100, gst: Math.round(gst * 100) / 100, savedP: listP - totP, over };
+}
+const calcTotals = () => { const t = priced(); return { tot: t.tot, gst: t.gst }; };
+const v11 = () => /^(\d+)\.(\d+)/.test(S.config?.version || '') && (+RegExp.$1 > 1 || +RegExp.$2 >= 1) || S.config?.version === 'demo';
+const isUpi = m => /upi|gpay|phonepe|paytm/i.test(m || '');
+/** 10-digit Indian mobile -> 91XXXXXXXXXX. '' when empty, null when it looks wrong. */
+function normPhone(v) {
+  const d = String(v || '').replace(/\D/g, ''); if (!d) return '';
+  if (d.length === 10 && /^[6-9]/.test(d)) return '91' + d;
+  if (d.length === 12 && /^91[6-9]/.test(d)) return d;
+  if (d.length === 11 && d[0] === '0' && /^[6-9]/.test(d[1])) return '91' + d.slice(1);
+  return null;
+}
+const phoneKey = v => String(v || '').replace(/\D/g, '').slice(-10);
+/** Changing items clears offers that no longer fit, so nobody is surprised by an old combo price. */
+function adjustChanged(code) {
+  const c = S.cart; let msg = '';
+  const before = (c.deals || []).length; c.deals = (c.deals || []).filter(d => !code || !d.codes.includes(code));
+  if (c.deals.length < before) msg = 'Combo price removed because its items changed.';
+  if (c.final !== '' && c.final != null) { c.final = ''; msg = msg || 'Round-off amount cleared because the bill changed.'; }
+  if (msg) toast(msg);
+}
+function payParts() {
+  const c = S.cart, t = priced().totP;
+  if (!c.split) return c.mode ? [{ mode: c.mode, p: t }] : [];
+  let used = 0;
+  return c.pays.map((r, i) => { if (i === c.pays.length - 1) return { mode: r.mode, p: t - used }; const p = P(r.amt); used += p; return { mode: r.mode, p }; });
+}
+
 /* ------------------------------ BILL screen ------------------------------ */
 function screenBill() {
   if (!canBill()) return go('home');
@@ -187,68 +257,115 @@ function screenBill() {
 }
 function renderResults() {
   const q = $('#q').value, r = search(q);
-  $('#res').innerHTML = !q.trim() ? '' : r.length ? r.map(p => `<div class="it" data-c="${esc(p.c)}"><div class="grow"><div class="nm">${esc(p.n)}</div><div class="cd">${esc(p.c)} · ${p.p ? money(p.p) : 'no price'}</div></div>${stockPill(p)}</div>`).join('') : '<div class="empty">No match. Check the spelling, or add it in Items.</div>';
+  $('#res').innerHTML = !q.trim() ? '' : r.length ? r.map(p => `<div class="it" data-c="${esc(p.c)}">${thumb(p)}<div class="grow"><div class="nm">${esc(p.n)}</div><div class="cd">${esc(p.c)} · ${p.p ? money(p.p) : 'no price'}${p.rk ? ' · ' + esc(p.rk) : ''}</div></div>${stockPill(p)}</div>`).join('') : '<div class="empty">No match. Check the spelling, or add it in Items.</div>';
   $$('#res .it').forEach(el => el.addEventListener('click', () => addToCart(prodMap()[el.dataset.c.toUpperCase()])));
   $('#tiles').style.display = q.trim() ? 'none' : '';
 }
 function renderTiles() {
   const box = $('#tiles'); if (!box) return;
   const top = (S.cat?.top || []).map(c => prodMap()[c.toUpperCase()]).filter(Boolean);
-  box.innerHTML = top.length ? `<div class="mute small" style="margin:2px 2px 4px">Quick add: best sellers</div><div class="tiles">${top.map(p => `<button class="tile" data-c="${esc(p.c)}"><b>${esc(p.n)}</b><span>${money(p.p)}</span></button>`).join('')}</div>` : '';
+  box.innerHTML = top.length ? `<div class="mute small" style="margin:2px 2px 4px">Quick add: best sellers</div><div class="tiles">${top.map(p => `<button class="tile" data-c="${esc(p.c)}">${p.i ? `<img src="${esc(imgUrl(p.i))}" loading="lazy" alt="">` : ''}<b>${esc(p.n)}</b><span>${money(p.p)}</span></button>`).join('')}</div>` : '';
   $$('.tile', box).forEach(el => el.addEventListener('click', () => addToCart(prodMap()[el.dataset.c.toUpperCase()])));
 }
 function addToCart(p, silent) {
   if (!p) return;
   if (!p.p && !p.x) { toast(p.c + ' has no selling price yet. Ask the admin to set it.', 'bad'); return; }
   const l = S.cart.lines.find(x => x.code === p.c);
+  adjustChanged(l ? p.c : null);
   if (l) l.qty++; else S.cart.lines.push({ code: p.c, name: p.n, qty: 1, list: p.p, rate: p.p, g: p.g, x: p.x, reason: '' });
   saveCart(); if (!silent) beep();
   const q = $('#q'); if (q) { q.value = ''; renderResults(); if (matchMedia('(pointer:fine)').matches) q.focus(); }
   renderCart(l ? S.cart.lines.indexOf(l) : S.cart.lines.length - 1);
 }
-function calcTotals() {
-  let tot = 0, gst = 0; S.cart.lines.forEach(l => { const a = l.qty * l.rate; tot += a; gst += a * l.g / (100 + l.g); });
-  return { tot: Math.round(tot * 100) / 100, gst: Math.round(gst * 100) / 100 };
-}
 function renderCart(flashIdx) {
   const box = $('#cartBox'); if (!box) return;
-  const c = S.cart;
-  box.innerHTML = c.type !== 'Sale' ? `<div class="retbar">${c.type === 'Return' ? 'RETURN: stock goes back, money goes back to the customer' : 'EXCHANGE'}</div>` : '';
-  box.innerHTML += c.lines.length ? c.lines.map((l, i) => {
-    const st = stockOf(l.code), over = c.type !== 'Return' && !l.x && st != null && l.qty > st;
+  const c = S.cart, t = priced();
+  let h = c.type !== 'Sale' ? `<div class="retbar">${c.type === 'Return' ? 'RETURN: stock goes back, money goes back to the customer' : 'EXCHANGE'}</div>` : '';
+  h += c.lines.length ? t.L.map((x, i) => {
+    const l = x.l, p = prodMap()[l.code.toUpperCase()], st = stockOf(l.code), over = c.type !== 'Return' && !l.x && st != null && l.qty > st;
+    const changed = x.amtP !== P(l.qty * l.rate);
     return `<div class="cartline ${i === flashIdx ? 'flash' : ''}" data-i="${i}">
-      <div><div class="nm" style="font-weight:600">${esc(l.name)}</div><div class="mute small">${esc(l.code)}${l.rate !== l.list ? ` · list ${money(l.list)}` : ''}${over ? ` <span class="warn">stock shows ${st}</span>` : ''}${l.reason ? ` <span class="mute">(${esc(l.reason)})</span>` : ''}</div></div>
-      <div class="right mono"><b>${money(l.qty * l.rate)}</b></div>
+      <div class="row" style="align-items:flex-start">${thumb(p)}<div class="grow"><div class="nm" style="font-weight:600">${esc(l.name)}</div><div class="mute small">${esc(l.code)}${p?.rk ? ' · ' + esc(p.rk) : ''}${l.rate !== l.list ? ` · list ${money(l.list)}` : ''}${over ? ` <span class="warn">stock shows ${st}</span>` : ''}${l.reason ? ` <span class="mute">(${esc(l.reason)})</span>` : ''}${x.deal ? ' <span class="pill">combo</span>' : ''}${x.rounded ? ' <span class="pill">rounded</span>' : ''}</div></div></div>
+      <div class="right mono">${changed ? `<s class="mute small">${rs(P(l.qty * l.rate))}</s><br>` : ''}<b>${rs(x.amtP)}</b></div>
       <div class="row"><div class="qty"><button data-a="dec" aria-label="less">−</button><input data-a="qty" value="${l.qty}" inputmode="numeric" aria-label="quantity"><button data-a="inc" aria-label="more">+</button></div>
         <button class="btn ghost sm" data-a="price" style="${l.rate !== l.list ? 'border-color:var(--orange);color:var(--orange)' : ''}">${money(l.rate)} ✎</button></div>
       <div class="right"><button class="btn ghost sm" data-a="del">Remove</button></div></div>`;
   }).join('') : '<div class="empty">Scan or search an item to start the bill.</div>';
+  if (c.lines.length && v11()) {
+    h += `<div class="adj">${(c.deals || []).map((d, k) => `<span class="pill deal">Combo ${esc(d.codes.join(' + '))} for ${money(d.total)} <button data-deal="${k}" aria-label="remove combo">✕</button></span>`).join('')}
+      ${c.final !== '' && c.final != null ? `<span class="pill deal">Customer pays ${money(c.final)} <button data-final aria-label="remove round-off">✕</button></span>` : ''}
+      <div class="row" style="margin-top:6px"><button class="btn ghost sm grow" id="dealBtn">Combo / offer price</button><button class="btn ghost sm grow" id="roundBtn">Round off</button></div>
+      ${t.savedP > 0 ? `<div class="mute small" style="margin-top:4px">Customer saves ${rs(t.savedP)} on list price.</div>` : ''}
+      ${t.over.length ? `<div class="err">Discount on ${esc(t.over.map(x => x.l.code).join(', '))} is more than ${S.config.maxDisc}%. Ask the admin, or change the price.</div>` : ''}</div>`;
+  }
+  box.innerHTML = h;
   $$('.cartline', box).forEach(el => {
     const i = +el.dataset.i, l = c.lines[i];
     el.addEventListener('click', async e => {
-      const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
+      const a = e.target.closest('[data-a]')?.dataset.a; if (!a || a === 'qty') return;
+      if (a === 'price') return priceModal(i);
+      adjustChanged(l.code);
       if (a === 'inc') l.qty = Math.min(999, l.qty + 1); else if (a === 'dec') l.qty = Math.max(1, l.qty - 1);
-      else if (a === 'del') c.lines.splice(i, 1); else if (a === 'price') return priceModal(i);
+      else if (a === 'del') c.lines.splice(i, 1);
       saveCart(); renderCart();
     });
-    $('[data-a=qty]', el)?.addEventListener('change', e => { const n = Math.floor(Number(e.target.value)); l.qty = n >= 1 && n <= 999 ? n : l.qty; saveCart(); renderCart(); });
+    $('[data-a=qty]', el)?.addEventListener('change', e => { const n = Math.floor(Number(e.target.value)); if (n >= 1 && n <= 999 && n !== l.qty) { adjustChanged(l.code); l.qty = n; } saveCart(); renderCart(); });
   });
+  $$('[data-deal]', box).forEach(b => b.addEventListener('click', () => { c.deals.splice(+b.dataset.deal, 1); saveCart(); renderCart(); }));
+  $('[data-final]', box)?.addEventListener('click', () => { c.final = ''; saveCart(); renderCart(); });
+  $('#dealBtn', box)?.addEventListener('click', dealModal);
+  $('#roundBtn', box)?.addEventListener('click', roundModal);
   renderFoot();
 }
 function renderFoot() {
   const box = $('#footBox'); if (!box) return;
-  const c = S.cart, t = calcTotals(), cfg = S.config;
+  const c = S.cart, t = priced(), cfg = S.config, parts = payParts();
+  const usedP = c.split ? c.pays.slice(0, -1).reduce((a, r) => a + P(r.amt), 0) : 0, lastP = t.totP - usedP;
+  const payOk = c.split ? c.pays.slice(0, -1).every(r => P(r.amt) > 0) && lastP > 0 : !!c.mode;
+  const upiP = parts.filter(x => isUpi(x.mode)).reduce((a, x) => a + x.p, 0);
+  const ph = normPhone(c.phone);
   box.innerHTML = `
   <div class="row" style="justify-content:space-between;margin:6px 0"><div><div class="mute small">Total (GST included ${money(t.gst)})</div><div class="total mono">${money(t.tot)}</div></div>
   <div class="seg ret" id="typeSeg" style="width:62%">${cfg.types.map(x => `<button data-v="${esc(x)}" class="${c.type === x ? 'on' : ''}">${esc(x)}</button>`).join('')}</div></div>
-  <div class="chips ${c.mode ? '' : 'need'}" id="modeChips">${cfg.modes.map(m => `<button data-v="${esc(m)}" class="${c.mode === m ? 'on' : ''}">${esc(m)}</button>`).join('')}</div>
-  <div class="row" style="margin-top:8px"><input id="cust" list="custList" placeholder="Customer name (optional)" value="${esc(c.customer)}" autocomplete="off"><input id="ph" placeholder="Phone" inputmode="tel" value="${esc(c.phone)}" style="max-width:38%"></div>
+  <div class="chips ${payOk ? '' : 'need'}" id="modeChips">${cfg.modes.map(m => `<button data-v="${esc(m)}" class="${!c.split && c.mode === m ? 'on' : ''}">${esc(m)}</button>`).join('')}${v11() ? `<button data-split class="${c.split ? 'on' : ''}">Split ½</button>` : ''}</div>
+  ${c.split ? `<div class="split">${c.pays.map((r, i) => { const last = i === c.pays.length - 1; return `<div class="row prow" data-i="${i}"><select data-k="mode">${cfg.modes.map(m => `<option ${r.mode === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+      ${last ? `<div class="auto mono ${lastP > 0 ? '' : 'bad'}" title="fills itself">${rs(lastP)}<small>rest</small></div>` : `<input data-k="amt" inputmode="decimal" placeholder="₹ amount" value="${esc(r.amt)}">`}
+      ${isUpi(r.mode) && cfg.upiId ? `<button class="btn ghost sm" data-qr="${last ? lastP : P(r.amt)}">QR</button>` : ''}${c.pays.length > 2 && !last ? '<button class="btn ghost sm" data-del>✕</button>' : ''}</div>`; }).join('')}
+      <div class="row" style="justify-content:space-between"><button class="btn ghost sm" id="addPay" ${c.pays.length >= 4 ? 'disabled' : ''}>+ another way</button><span class="small ${lastP > 0 ? 'mute' : 'warn'}">${lastP > 0 ? 'The last line fills itself.' : 'Parts are more than the bill.'}</span></div></div>` : ''}
+  ${!c.split && isUpi(c.mode) ? (cfg.upiId ? `<button class="btn ghost block" id="qrBtn" style="margin-top:8px">Show payment QR for ${money(t.tot)}</button>` : isAdmin() ? '<div class="note">Add the shop UPI ID in Admin › Settings to show a payment QR here.</div>' : '') : ''}
+  <div class="row" style="margin-top:8px"><input id="ph" placeholder="WhatsApp no." inputmode="tel" autocomplete="off" value="${esc(c.phone)}" maxlength="14" style="max-width:46%"><input id="cust" list="custList" placeholder="Customer name (optional)" value="${esc(c.customer)}" autocomplete="off"></div>
+  <div class="mute small" id="phHint" style="min-height:16px;margin-top:2px">${ph ? '✓ Bill goes to this WhatsApp after saving' : c.phone.trim() ? '<span class="warn">Enter a 10-digit mobile number</span>' : ''}</div>
   <datalist id="custList">${S.customers.map(x => `<option value="${esc(x.n)}">`).join('')}</datalist>
-  <div class="row" style="margin-top:8px"><button class="btn ghost" id="clr">Clear</button><button class="btn ok grow" id="save">${c.mode ? 'Save bill' : 'Choose payment, then save'}</button></div>`;
+  <div class="row" style="margin-top:4px"><button class="btn ghost" id="clr">Clear</button><button class="btn ok grow" id="save">${payOk ? 'Save bill ' + money(t.tot) : 'Choose payment, then save'}</button></div>`;
   $$('#typeSeg button').forEach(b => b.addEventListener('click', () => { c.type = b.dataset.v; saveCart(); renderCart(); }));
-  $$('#modeChips button').forEach(b => b.addEventListener('click', () => { c.mode = b.dataset.v; saveCart(); renderFoot(); }));
-  $('#cust').addEventListener('input', e => { c.customer = e.target.value; const m = S.customers.find(x => x.n.toLowerCase() === c.customer.trim().toLowerCase()); if (m && m.ph && !c.phone) { c.phone = m.ph; $('#ph').value = m.ph; } saveCart(); });
-  $('#ph').addEventListener('input', e => { c.phone = e.target.value; saveCart(); });
+  $$('#modeChips button').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.split != null) {
+      c.split = !c.split;
+      if (c.split) { const first = c.mode && c.mode !== 'Cash' ? c.mode : cfg.modes.find(isUpi) || cfg.modes[1] || cfg.modes[0]; c.pays = [{ mode: first, amt: '' }, { mode: first === 'Cash' ? (cfg.modes.find(isUpi) || cfg.modes[1]) : 'Cash', amt: '' }]; }
+      saveCart(); renderFoot(); if (c.split) setTimeout(() => $('.prow input')?.focus(), 30); return;
+    }
+    c.split = false; c.mode = b.dataset.v; saveCart(); renderFoot();
+    if (isUpi(c.mode) && cfg.upiId && t.totP > 0) qrModal(t.totP);
+  }));
+  $$('.prow').forEach(row => {
+    const i = +row.dataset.i, r = c.pays[i];
+    $('[data-k=mode]', row).addEventListener('change', e => { r.mode = e.target.value; saveCart(); renderFoot(); });
+    const amt = $('[data-k=amt]', row);
+    amt?.addEventListener('input', e => { r.amt = e.target.value.replace(/[^0-9.]/g, ''); saveCart(); const left = $('.split .auto'); const nl = t.totP - c.pays.slice(0, -1).reduce((a, x) => a + P(x.amt), 0); if (left) { left.firstChild.textContent = rs(nl); left.classList.toggle('bad', nl <= 0); } });
+    amt?.addEventListener('change', () => renderFoot());
+    $('[data-del]', row)?.addEventListener('click', () => { c.pays.splice(i, 1); saveCart(); renderFoot(); });
+    $('[data-qr]', row)?.addEventListener('click', e => { const v = +e.target.dataset.qr; v > 0 ? qrModal(v) : toast('Type the UPI amount first.', 'bad'); });
+  });
+  $('#addPay')?.addEventListener('click', () => { const used = c.pays.map(x => x.mode); c.pays.splice(c.pays.length - 1, 0, { mode: cfg.modes.find(m => !used.includes(m) && m !== 'Credit') || cfg.modes[0], amt: '' }); saveCart(); renderFoot(); });
+  $('#qrBtn')?.addEventListener('click', () => qrModal(t.totP));
+  $('#cust').addEventListener('input', e => { c.customer = e.target.value; const m = S.customers.find(x => x.n.toLowerCase() === c.customer.trim().toLowerCase()); if (m && m.ph && !c.phone) { c.phone = String(m.ph).replace(/^'/, ''); $('#ph').value = c.phone; phHint(); } saveCart(); });
+  const phHint = () => { const v = normPhone(c.phone); $('#phHint').innerHTML = v ? '✓ Bill goes to this WhatsApp after saving' : c.phone.trim() ? '<span class="warn">Enter a 10-digit mobile number</span>' : ''; };
+  $('#ph').addEventListener('input', e => {
+    c.phone = e.target.value.replace(/[^0-9+ ]/g, ''); if (e.target.value !== c.phone) e.target.value = c.phone;
+    const k = phoneKey(c.phone);
+    if (k.length === 10 && !c.customer.trim()) { const m = S.customers.find(x => phoneKey(x.ph) === k); if (m) { c.customer = m.n; $('#cust').value = m.n; toast('Customer: ' + m.n); } }
+    phHint(); saveCart();
+  });
   $('#clr').addEventListener('click', async () => { if (!c.lines.length || await askYes('Clear this bill?', 'All items on this bill will be removed.', 'Clear')) { S.cart = newCart(); saveCart(); renderCart(); } });
   const sb = $('#save'); sb.addEventListener('click', busyBtn(sb, saveBill));
   if (!S.customers.length && canBill()) call('customers').then(d => { S.customers = d; }).catch(() => { });
@@ -260,22 +377,85 @@ async function priceModal(i) {
     ${l.x ? '' : `<label>Reason (required if different)</label><input id="rs" placeholder="e.g. festival offer, damaged box" value="${esc(l.reason)}">`}
     <div id="pe"></div><div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn pri grow" id="ok">Set price</button></div>`, {
     onMount: (el, close) => $('#ok', el).addEventListener('click', () => {
-      const v = Number($('#np', el).value), rs = $('#rs', el)?.value.trim() || '';
+      const v = Number($('#np', el).value), rs2 = $('#rs', el)?.value.trim() || '';
       const e = m => $('#pe', el).innerHTML = `<div class="err">${m}</div>`;
       if (!(v > 0)) return e('Enter a price above 0.');
-      if (v !== l.list && !l.x) { if (rs.length < 3) return e('Write the reason.'); if (!isAdmin() && v < l.list * (1 - max / 100)) return e('More than ' + max + '% off needs the admin.'); }
-      close({ v, rs });
+      if (v !== l.list && !l.x) { if (rs2.length < 3) return e('Write the reason.'); if (!isAdmin() && v < l.list * (1 - max / 100)) return e('More than ' + max + '% off needs the admin.'); }
+      close({ v, rs: rs2 });
     })
   });
-  if (r) { l.rate = r.v; l.reason = r.v === l.list ? '' : r.rs; saveCart(); renderCart(); }
+  if (r) { adjustChanged(l.code); l.rate = r.v; l.reason = r.v === l.list ? '' : r.rs; saveCart(); renderCart(); }
+}
+async function dealModal() {
+  const c = S.cart, taken = new Set((c.deals || []).flatMap(d => d.codes));
+  const free = c.lines.filter(l => !taken.has(l.code));
+  if (!free.length) return toast('Every item is already in a combo. Remove one first.', 'bad');
+  const r = await modal(`<h2 style="margin-top:0">Combo / offer price</h2><p class="mute small" style="margin-top:0">Tick the items sold together and type one price for all of them. The app shares the price across the items, so stock and GST stay correct.</p>
+    <div class="list">${free.map(l => `<label class="it" style="margin:0;color:inherit"><input type="checkbox" value="${esc(l.code)}" style="width:auto;min-height:0" ${free.length <= 3 ? 'checked' : ''}><div class="grow"><div class="nm">${esc(l.name)}</div><div class="cd">${esc(l.code)} · ${l.qty} × ${money(l.rate)}</div></div><b class="mono">${money(l.qty * l.rate)}</b></label>`).join('')}</div>
+    <label>Combo price for the ticked items (₹)</label><input id="dp" inputmode="decimal" placeholder="e.g. 499"><div id="dv" class="small" style="min-height:20px;margin-top:6px"></div>
+    <div class="row" style="margin-top:12px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn pri grow" id="ok">Apply combo</button></div>`, {
+    onMount: (el, close) => {
+      const read = () => { const codes = $$('input[type=checkbox]:checked', el).map(x => x.value), norm = c.lines.filter(l => codes.includes(l.code)).reduce((a, l) => a + P(l.qty * l.rate), 0), dp = P($('#dp', el).value); return { codes, norm, dp }; };
+      const show = () => { const { codes, norm, dp } = read(); const pct = norm ? Math.round((1 - dp / norm) * 1000) / 10 : 0;
+        $('#dv', el).innerHTML = !codes.length ? '<span class="warn">Tick at least one item.</span>' : !dp ? `Normal price ${rs(norm)}` : `Normal ${rs(norm)} → combo ${rs(dp)} · ${dp <= norm ? 'saves ' + rs(norm - dp) + ' (' + pct + '%)' : '<span class="warn">higher than normal</span>'}${!isAdmin() && pct > S.config.maxDisc ? ` <span class="warn">more than ${S.config.maxDisc}%: needs the admin</span>` : ''}`; };
+      $$('input', el).forEach(i => i.addEventListener('input', show)); show(); setTimeout(() => $('#dp', el).focus(), 50);
+      $('#ok', el).addEventListener('click', () => { const { codes, norm, dp } = read();
+        if (!codes.length) return; if (!(dp > 0)) return $('#dv', el).innerHTML = '<span class="warn">Type the combo price.</span>';
+        if (!isAdmin() && dp < norm * (1 - S.config.maxDisc / 100)) return $('#dv', el).innerHTML = `<span class="warn">More than ${S.config.maxDisc}% off needs the admin.</span>`;
+        if (dp > norm * 1.5) return $('#dv', el).innerHTML = '<span class="warn">Combo price is far above the normal price.</span>';
+        close({ codes, total: dp / 100 }); });
+    }
+  });
+  if (r) { c.deals = (c.deals || []).concat([r]); if (c.final !== '') c.final = ''; saveCart(); renderCart(); }
+}
+async function roundModal() {
+  const c = S.cart, t = priced(), base = t.beforeRound / 100, opts = [];
+  [10, 50, 100].forEach(m => { const v = Math.floor(base / m) * m; if (v > 0 && v < base && !opts.includes(v)) opts.push(v); });
+  const r = await modal(`<h2 style="margin-top:0">Round off</h2><p class="mute small" style="margin-top:0">Bill is ${money(base)}. Type what the customer pays; the difference is shared across the items automatically.</p>
+    <div class="chips">${opts.map(v => `<button data-v="${v}">${money(v)}</button>`).join('')}</div>
+    <label>Customer pays (₹)</label><input id="fv" inputmode="decimal" value="${esc(c.final || '')}"><div id="fe"></div>
+    <div class="row" style="margin-top:12px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn pri grow" id="ok">Set amount</button></div>`, {
+    onMount: (el, close) => {
+      $$('.chips button', el).forEach(b => b.addEventListener('click', () => { $('#fv', el).value = b.dataset.v; }));
+      $('#ok', el).addEventListener('click', () => { const v = Number($('#fv', el).value), e = m => $('#fe', el).innerHTML = `<div class="err">${m}</div>`;
+        if (!(v > 0)) return e('Type the amount.');
+        const listP = t.L.reduce((a, x) => a + (x.l.x ? x.amtP : x.listP), 0);
+        if (!isAdmin() && P(v) < listP * (1 - S.config.maxDisc / 100)) return e(`More than ${S.config.maxDisc}% off needs the admin.`);
+        close({ v }); });
+      setTimeout(() => $('#fv', el).focus(), 50);
+    }
+  });
+  if (r) { c.final = r.v === base ? '' : r.v; saveCart(); renderCart(); }
+}
+/** Payment QR with the amount filled in. Works with GPay, PhonePe, Paytm and any UPI app. */
+async function qrModal(amountP) {
+  const cfg = S.config;
+  if (!cfg.upiId) return toast(isAdmin() ? 'Add the shop UPI ID in Admin › Settings first.' : 'Ask the admin to add the shop UPI ID.', 'bad');
+  try { await loadScript('vendor/qrcode.js'); } catch (e) { return toast('Could not load the QR maker. Check the internet.', 'bad'); }
+  const amt = (amountP / 100).toFixed(2);
+  const uri = `upi://pay?pa=${cfg.upiId}&pn=${encodeURIComponent(cfg.upiName || cfg.shop)}&am=${amt}&cu=INR&tn=${encodeURIComponent((cfg.shop || 'Metro Nexora') + ' bill')}`;
+  const q = qrcode(0, 'M'); q.addData(uri); q.make();
+  await modal(`<div style="text-align:center"><h2 style="margin:0 0 4px">Scan to pay</h2><div class="mute small">${esc(cfg.upiName || cfg.shop)} · ${esc(cfg.upiId)}</div>
+    <div class="qrbox">${q.createSvgTag({ cellSize: 6, margin: 2, scalable: true, alt: 'UPI payment QR for ' + amt })}</div>
+    <div class="total mono" style="font-size:30px">₹${Number(amt).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+    <p class="mute small">Customer scans with GPay, PhonePe or Paytm; the amount fills itself. Check the money has arrived on the shop phone before saving.</p></div>
+    <button class="btn ok block" data-close="ok">Done</button>`);
 }
 async function saveBill() {
-  const c = S.cart;
+  const c = S.cart, t = priced(), parts = payParts();
   if (!c.lines.length) return toast('Add at least one item.', 'bad');
-  if (!c.mode) { toast('Choose how the customer paid.', 'bad'); return; }
-  if (c.mode === 'Credit' && c.customer.trim().length < 2) return toast('Credit bill needs the customer name.', 'bad');
-  const ph = c.phone.trim(); if (ph && !/^[0-9+ ]{8,15}$/.test(ph)) return toast('Phone number looks wrong.', 'bad');
-  const payload = () => ({ clientId: c.cid, type: c.type, mode: c.mode, customer: c.customer.trim(), phone: ph, force: c.force, lines: c.lines.map(l => ({ code: l.code, qty: l.qty, price: l.rate !== l.list ? l.rate : undefined, reason: l.reason })) });
+  if (!parts.length) return toast('Choose how the customer paid.', 'bad');
+  if (c.split && parts.some(x => !(x.p > 0))) return toast('Type the amount for each payment. The last line fills itself and must be above 0.', 'bad');
+  if (parts.some(x => x.mode === 'Credit') && c.customer.trim().length < 2) return toast('Credit bill needs the customer name.', 'bad');
+  if (t.over.length) return toast('Discount is more than ' + S.config.maxDisc + '% on ' + t.over.map(x => x.l.code).join(', ') + '. Ask the admin.', 'bad');
+  const ph = normPhone(c.phone); if (ph === null) return toast('WhatsApp number should be a 10-digit mobile number.', 'bad');
+  const adv = v11();
+  if (!adv && (c.split || (c.deals || []).length || c.final)) return toast('Split / combo needs the server update (Code.gs 1.1).', 'bad');
+  const payload = () => ({ clientId: c.cid, type: c.type, mode: parts[0].mode, customer: c.customer.trim(), phone: ph, force: c.force,
+    payments: adv ? parts.map(x => ({ mode: x.mode, amt: x.p / 100 })) : undefined,
+    deals: adv && (c.deals || []).length ? c.deals.map(d => ({ codes: d.codes, total: d.total })) : undefined,
+    finalTotal: adv && c.final !== '' && c.final != null ? Number(c.final) : undefined,
+    lines: c.lines.map(l => ({ code: l.code, qty: l.qty, price: l.rate !== l.list ? l.rate : undefined, reason: l.reason })) });
   try {
     let r = await call('bill_create', payload());
     while (r.confirm) {
@@ -285,6 +465,7 @@ async function saveBill() {
       r.confirm.forEach(x => c.force[x.key] = true); saveCart();
       r = await call('bill_create', payload());
     }
+    if (ph && !r.phone) r.phone = ph;
     billSaved(r);
   } catch (e) {
     if (e.code === 'NET') toast('Not sure it saved. Press Save again. It will not bill twice.', 'bad'); else fail(e);
@@ -293,34 +474,54 @@ async function saveBill() {
 async function billSaved(b) {
   b.lines.forEach(l => { const p = prodMap()[l.code.toUpperCase()]; if (p && !p.x && S.stock.s?.[l.code] != null && !b.replay) S.stock.s[l.code] += (b.type === 'Return' ? l.qty : -l.qty); });
   S.cart = newCart(); saveCart(); S.customers = []; renderCart();
-  beep(); await showBill(b, true);
+  beep();
+  // Send the bill to the customer's WhatsApp straight away. Browsers allow this right after the Save tap;
+  // if one blocks it, the receipt shows a big WhatsApp button instead.
+  if (b.phone && !b.replay) { let w = null; try { w = window.open(waLink(b), '_blank'); if (w) w.opener = null; } catch { } b._wa = w ? 'opened' : 'blocked'; }
+  await showBill(b, true);
   const q = $('#q'); if (q && matchMedia('(pointer:fine)').matches) q.focus();
 }
 
 /* ------------------------------ receipt ------------------------------ */
+const payText = b => (b.payments && b.payments.length > 1) ? b.payments.map(x => `${x.mode} ${money(x.amt)}`).join(' + ') : (b.payments?.[0]?.mode || b.mode);
+const billUrl = b => b.key ? `${SITE}bill.html?b=${encodeURIComponent(b.billNo)}&k=${encodeURIComponent(b.key)}` : '';
 function receiptHtml(b) {
   const w = (b.shop?.width || 80) === 58 ? 'w58' : 'w80';
   return `<div class="rc ${w}"><h3>${esc(b.shop?.name || 'Metro Nexora')}</h3><div style="text-align:center">GSTIN ${esc(b.shop?.gstin || '')}</div><hr>
   <div>Bill: ${esc(b.billNo)}${b.voided ? ' (VOID)' : ''}<br>${esc(b.date)} ${esc(b.time || '')}${b.customer ? '<br>' + esc(b.customer) : ''}${b.type !== 'Sale' ? '<br><b>' + esc(b.type.toUpperCase()) + '</b>' : ''}</div><hr>
   ${b.lines.map(l => `<div>${esc(l.name)}</div><div class="l"><span>${l.qty} x ${Number(l.rate).toFixed(2)}</span><span>${Number(l.amt).toFixed(2)}</span></div>`).join('')}
-  <hr><div class="l"><b>TOTAL</b><b>${Number(b.total).toFixed(2)}</b></div><div>Paid by ${esc(b.mode)}<br>GST included: ${Number(b.gstIncluded || 0).toFixed(2)}</div><hr><div style="text-align:center">Thank you. Visit again.</div></div>`;
+  <hr><div class="l"><b>TOTAL</b><b>${Number(b.total).toFixed(2)}</b></div>${b.saved > 0 ? `<div>You saved ${Number(b.saved).toFixed(2)}</div>` : ''}
+  <div>Paid: ${(b.payments && b.payments.length > 1) ? b.payments.map(x => `${esc(x.mode)} ${Number(x.amt).toFixed(2)}`).join('<br>&nbsp;&nbsp;') : esc(payText(b))}<br>GST included: ${Number(b.gstIncluded || 0).toFixed(2)}</div><hr><div style="text-align:center">Thank you. Visit again.</div></div>`;
 }
 function printBill(b) { $('#printArea').innerHTML = receiptHtml(b); setTimeout(() => window.print(), 50); }
+function waText(b) {
+  const lines = b.lines.map(l => `${l.qty} x ${l.name.slice(0, 48)} = ₹${Number(l.amt).toFixed(2)}`).join('\n');
+  const link = billUrl(b);
+  return `*${b.shop?.name || 'Metro Nexora'}*\nBill ${b.billNo} · ${b.date}${b.type !== 'Sale' ? ' · ' + b.type.toUpperCase() : ''}\n\n${lines}\n\n*Total: ₹${Number(b.total).toFixed(2)}*\nPaid: ${payText(b)}${b.saved > 0 ? `\nYou saved ₹${Number(b.saved).toFixed(2)}` : ''}${link ? `\n\nYour bill: ${link}` : ''}\n\nThank you for shopping with us!`;
+}
 function waLink(b) {
-  const lines = b.lines.map(l => `${l.qty} x ${l.name} = ${Number(l.amt).toFixed(2)}`).join('\n');
-  const text = `*${b.shop?.name || 'Metro Nexora'}*\nBill ${b.billNo} (${b.date})\n${lines}\n*Total: Rs ${Number(b.total).toFixed(2)}* (${b.mode})\nThank you!`;
   let ph = String(b.phone || '').replace(/\D/g, ''); if (ph.length === 10) ph = '91' + ph;
-  return `https://wa.me/${ph}?text=${encodeURIComponent(text)}`;
+  return `https://wa.me/${ph}?text=${encodeURIComponent(waText(b))}`;
 }
 async function showBill(b, fresh) {
+  const wa = b.phone ? `<a class="btn ${b._wa === 'blocked' || !fresh ? 'ok' : 'ghost'} grow" style="text-align:center;text-decoration:none" href="${waLink(b)}" target="_blank" rel="noopener" data-wa>${b._wa === 'opened' ? 'WhatsApp again' : 'Send on WhatsApp'}</a>` : `<button class="btn ghost grow" data-close="wa">WhatsApp</button>`;
   const act = await modal(`<div class="row" style="justify-content:space-between"><h2 style="margin:0">${fresh ? 'Bill saved' : 'Bill'} ${b.voided ? '<span class="pill void">VOID</span>' : ''}</h2><span class="pill ${b.type === 'Return' ? 'void' : 'ok'}">${esc(b.type)}</span></div>
-    <div class="mute small">${esc(b.billNo)} · ${esc(b.date)} ${esc(b.time || '')} · ${esc(b.mode)}${b.customer ? ' · ' + esc(b.customer) : ''}${b.by ? ' · by ' + esc(b.by) : ''}${b.replay ? ' · (already saved earlier)' : ''}</div>
-    <table style="margin-top:8px">${b.lines.map(l => `<tr><td>${esc(l.name)}<div class="mute small">${l.qty} × ${money(l.rate)}</div></td><td class="right mono">${money(l.amt)}</td></tr>`).join('')}</table>
-    <div class="row" style="justify-content:space-between;margin:10px 0"><b>Total</b><b class="total mono" style="font-size:22px">${money(b.total)}</b></div>
-    <div class="row wrap"><button class="btn ghost grow" data-close="print">Print receipt</button><a class="btn ghost grow" style="text-align:center;text-decoration:none" href="${waLink(b)}" target="_blank" rel="noopener">WhatsApp</a></div>
+    <div class="mute small">${esc(b.billNo)} · ${esc(b.date)} ${esc(b.time || '')}${b.customer ? ' · ' + esc(b.customer) : ''}${b.by ? ' · by ' + esc(b.by) : ''}${b.replay ? ' · (already saved earlier)' : ''}</div>
+    ${b._wa === 'opened' ? '<div class="note">WhatsApp opened with the bill. Press <b>Send</b> there.</div>' : b._wa === 'blocked' ? '<div class="note">Tap <b>Send on WhatsApp</b> to send the bill to the customer.</div>' : ''}
+    <table style="margin-top:8px">${b.lines.map(l => `<tr><td>${esc(l.name)}<div class="mute small">${l.qty} × ${money(l.rate)}${l.note ? ' · ' + esc(l.note) : ''}</div></td><td class="right mono">${money(l.amt)}</td></tr>`).join('')}</table>
+    <div class="row" style="justify-content:space-between;margin:10px 0 2px"><b>Total</b><b class="total mono" style="font-size:22px">${money(b.total)}</b></div>
+    <div class="mute small" style="margin-bottom:10px">Paid: ${esc(payText(b))}${b.saved > 0 ? ` · customer saved ${money(b.saved)}` : ''}</div>
+    <div class="row wrap"><button class="btn ghost grow" data-close="print">Print receipt</button>${wa}</div>
     <div class="row" style="margin-top:8px">${!fresh && isAdmin() && !b.voided ? '<button class="btn bad grow" data-close="void">Void this bill</button>' : ''}<button class="btn ok grow" data-close="done">${fresh ? 'New bill' : 'Close'}</button></div>`);
   if (act === 'print') { printBill(b); return showBill(b, fresh); }
   if (act === 'void') return voidFlow(b);
+  if (act === 'wa') {
+    const v = await modal(`<h2 style="margin-top:0">Send bill on WhatsApp</h2><label>Customer WhatsApp number</label><input id="wp" inputmode="tel" placeholder="10-digit mobile"><div id="we"></div><div class="row" style="margin-top:12px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn ok grow" id="ok">Open WhatsApp</button></div>`, {
+      onMount: (el, close) => $('#ok', el).addEventListener('click', () => { const p = normPhone($('#wp', el).value); if (!p) return $('#we', el).innerHTML = '<div class="err">Enter a 10-digit mobile number.</div>'; close(p); })
+    });
+    if (v) { b.phone = v; window.open(waLink(b), '_blank'); }
+    return showBill(b, fresh);
+  }
 }
 async function voidFlow(b) {
   const r = await modal(`<h2 style="margin-top:0">Void ${esc(b.billNo)}</h2><p class="mute">Nothing is deleted. Reversing lines are added and your name and reason are recorded.</p><label>Reason</label><input id="vr" placeholder="e.g. wrong item scanned"><div id="ve"></div><div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn bad grow" id="vo">Void bill</button></div>`, {
@@ -371,8 +572,8 @@ async function openCamera() {
 function screenItems() {
   $('#view').innerHTML = `<div class="row"><input id="iq" placeholder="Search items" autocomplete="off" autocapitalize="none"><button class="btn pri" id="newIt" style="white-space:nowrap">+ New</button></div><div class="card list" id="il" style="margin-top:10px"></div>`;
   const draw = () => {
-    const q = $('#iq').value, list = q.trim() ? search(q, 60) : (S.cat?.products || []).filter(p => !p.x).slice(0, 60);
-    $('#il').innerHTML = list.length ? list.map(p => `<div class="it" data-c="${esc(p.c)}"><div class="grow"><div class="nm">${esc(p.n)}</div><div class="cd">${esc(p.c)} · ${esc(p.k || '')} · GST ${p.g}%</div></div><div class="right"><b>${p.p ? money(p.p) : '<span class="warn">no price</span>'}</b><div>${stockPill(p)}</div></div></div>`).join('') : '<div class="empty">Nothing found.</div>';
+    const q = $('#iq').value, list = q.trim() ? search(q, 60) : (S.cat?.products || []).filter(p => !p.x).slice(0, 80);
+    $('#il').innerHTML = list.length ? list.map(p => `<div class="it" data-c="${esc(p.c)}">${thumb(p)}<div class="grow"><div class="nm">${esc(p.n)}</div><div class="cd">${esc(p.c)} · ${esc(p.k || '')}${p.rk ? ' · ' + esc(p.rk) : ''} · GST ${p.g}%</div></div><div class="right"><b>${p.p ? money(p.p) : '<span class="warn">no price</span>'}</b><div>${stockPill(p)}</div></div></div>`).join('') : '<div class="empty">Nothing found.</div>';
     $$('#il .it').forEach(el => el.addEventListener('click', () => itemModal(prodMap()[el.dataset.c.toUpperCase()])));
   };
   $('#iq').addEventListener('input', draw); $('#newIt').addEventListener('click', newItemModal); draw();
@@ -381,52 +582,83 @@ function screenItems() {
 async function itemModal(p) {
   if (!p) return;
   const st = stockOf(p.c);
-  const a = await modal(`<h2 style="margin-top:0">${esc(p.n)}</h2><div class="mute">${esc(p.c)} · ${esc(p.k || '')}</div>
+  const a = await modal(`${p.i ? `<img class="bigpic" src="${esc(imgUrl(p.i))}" alt="">` : ''}<h2 style="margin-top:${p.i ? '10px' : '0'}">${esc(p.n)}</h2><div class="mute">${esc(p.c)} · ${esc(p.k || '')}${p.rk ? ' · rack ' + esc(p.rk) : ''}${p.hs ? ' · HSN ' + esc(p.hs) : ''}</div>
     <div class="kpis" style="margin:12px 0"><div class="kpi k4"><small>Price</small><b>${p.p ? money(p.p) : '-'}</b></div><div class="kpi k1"><small>In stock</small><b>${p.x ? '-' : st ?? '?'}</b></div></div>
     <div class="mute small">GST ${p.g}% included in the price${p.x ? '' : ` · reorder at ${p.r}`}</div>
     <div class="row" style="margin-top:14px">${isAdmin() ? '<button class="btn ghost grow" data-close="edit">Edit</button>' : ''}${canBill() ? '<button class="btn pri grow" data-close="add">Add to bill</button>' : ''}<button class="btn ghost grow" data-close="null">Close</button></div>`);
   if (a === 'add') { go('bill'); addToCart(p); } else if (a === 'edit') editItemModal(p);
+}
+function photoField(p) {
+  return `<label>Photo</label><div class="row photo"><span class="pv">${p?.i ? `<img src="${esc(imgUrl(p.i))}" alt="">` : '<span class="mute small">No photo</span>'}</span>
+    <div class="grow"><label class="btn ghost sm block" style="margin:0 0 6px;text-align:center;color:var(--navy)">Take photo<input type="file" accept="image/*" capture="environment" data-ph hidden></label>
+    <label class="btn ghost sm block" style="margin:0;text-align:center;color:var(--navy)">Choose from gallery<input type="file" accept="image/*" data-ph hidden></label></div></div>`;
+}
+function wirePhoto(el) {
+  const st = { data: '' };
+  $$('[data-ph]', el).forEach(inp => inp.addEventListener('change', async () => {
+    const f = inp.files?.[0]; if (!f) return;
+    try { st.data = await shrinkPhoto(f); $('.pv', el).innerHTML = `<img src="${st.data}" alt="">`; } catch (e) { toast(e.message, 'bad'); }
+  }));
+  return st;
 }
 function fieldsForItem(p) {
   const cfg = S.config, cats = cfg.categories;
   return `<label>Name</label><input id="f_name" value="${esc(p?.n || '')}" maxlength="140">
   <label>Category</label><select id="f_cat">${!p ? '<option value="">Choose</option>' : ''}${cats.map(c => `<option ${p?.k === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}${p && !cats.includes(p.k) ? `<option selected>${esc(p.k)}</option>` : ''}</select>
   <div class="row"><div class="grow"><label>Selling price ₹ (GST included)</label><input id="f_price" inputmode="decimal" value="${p?.p || ''}"></div><div class="grow"><label>GST %</label><select id="f_gst">${cfg.gstRates.map(g => `<option ${(p ? p.g : 18) === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div></div>
-  <div class="mute small">Check the supplier bill: many toys carry 5% GST, most other items 18%.</div>`;
+  <div class="mute small">Check the supplier bill: many toys carry 5% GST, most other items 18%.</div>
+  ${v11() ? `<div class="row"><div class="grow"><label>Rack / column</label><input id="f_rack" value="${esc(p?.rk || '')}" placeholder="e.g. R2C3" maxlength="20"></div><div class="grow"><label>HSN code</label><input id="f_hsn" inputmode="numeric" value="${esc(p?.hs || '')}" placeholder="4-8 digits" maxlength="8"></div></div>${photoField(p)}` : ''}`;
 }
 async function newItemModal() {
+  let ph;
   const r = await modal(`<h2 style="margin-top:0">New item</h2>${fieldsForItem(null)}
     <div class="row"><div class="grow"><label>Opening stock</label><input id="f_open" inputmode="numeric" value="0"></div><div class="grow"><label>Supplier</label><input id="f_sup"></div></div>
     <label>Notes (optional)</label><input id="f_notes"><div id="fe"></div>
     <div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn ok grow" id="fs">Add item</button></div>`, {
-    onMount: (el, close) => $('#fs', el).addEventListener('click', async e => {
-      const b = e.target, show = m => $('#fe', el).innerHTML = `<div class="err">${esc(m)}</div>`;
-      const body = { name: $('#f_name', el).value, category: $('#f_cat', el).value, price: $('#f_price', el).value, gst: $('#f_gst', el).value, opening: $('#f_open', el).value, supplier: $('#f_sup', el).value, notes: $('#f_notes', el).value };
-      if (body.name.trim().length < 3) return show('Enter the product name.'); if (!body.category) return show('Choose a category.'); if (!(Number(body.price) > 0)) return show('Enter the selling price.');
-      b.disabled = true;
-      try {
-        let d = await call('product_add', body);
-        if (d.confirm) { if (!await askYes('Check', esc(d.confirm[0].msg), 'Add anyway')) { b.disabled = false; return; } d = await call('product_add', Object.assign(body, { force: { similar: true } })); }
-        close(d);
-      } catch (err) { show(err.message); b.disabled = false; }
-    })
+    onMount: (el, close) => {
+      ph = wirePhoto(el);
+      $('#fs', el).addEventListener('click', async e => {
+        const b = e.target, show = m => $('#fe', el).innerHTML = `<div class="err">${esc(m)}</div>`;
+        const body = { name: $('#f_name', el).value, category: $('#f_cat', el).value, price: $('#f_price', el).value, gst: $('#f_gst', el).value, opening: $('#f_open', el).value, supplier: $('#f_sup', el).value, notes: $('#f_notes', el).value };
+        if ($('#f_rack', el)) { body.rack = $('#f_rack', el).value; body.hsn = $('#f_hsn', el).value; if (ph.data) body.photo = ph.data; }
+        if (body.name.trim().length < 3) return show('Enter the product name.'); if (!body.category) return show('Choose a category.'); if (!(Number(body.price) > 0)) return show('Enter the selling price.');
+        b.disabled = true; b.textContent = 'Saving...';
+        try {
+          let d = await call('product_add', body);
+          if (d.confirm) { if (!await askYes('Check', esc(d.confirm[0].msg), 'Add anyway')) { b.disabled = false; b.textContent = 'Add item'; return; } d = await call('product_add', Object.assign(body, { force: { similar: true } })); }
+          close(d);
+        } catch (err) { show(err.message); b.disabled = false; b.textContent = 'Add item'; }
+      });
+    }
   });
   if (r) { toast('Added ' + r.code + ' - ' + r.name, 'ok'); await refreshCatalogue(true); refreshStock(); screenItems(); }
 }
 async function editItemModal(p) {
+  const st = stockOf(p.c);
+  let ph;
   const r = await modal(`<h2 style="margin-top:0">Edit ${esc(p.c)}</h2>${fieldsForItem(p)}
-    <label>Reason for this change (required)</label><input id="f_why" placeholder="e.g. supplier price rise"><div id="fe"></div>
+    ${v11() && !p.x ? `<label>Counted stock now (optional) · system shows ${st ?? '?'}</label><input id="f_cnt" inputmode="numeric" placeholder="leave empty if not counted">` : ''}
+    <label>Reason for this change (required)</label><input id="f_why" placeholder="e.g. supplier price rise, shelf count"><div id="fe"></div>
     <div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn pri grow" id="fs">Save change</button></div>`, {
-    onMount: (el, close) => $('#fs', el).addEventListener('click', async e => {
-      const b = e.target, show = m => $('#fe', el).innerHTML = `<div class="err">${esc(m)}</div>`;
-      const body = { code: p.c, reason: $('#f_why', el).value };
-      const n = $('#f_name', el).value, k = $('#f_cat', el).value, pr = Number($('#f_price', el).value), g = Number($('#f_gst', el).value);
-      if (n !== p.n) body.name = n; if (k !== p.k) body.category = k; if (pr !== p.p) body.price = pr; if (g !== p.g) body.gst = g;
-      if (body.reason.trim().length < 3) return show('Write the reason.'); if (Object.keys(body).length < 3) return show('Nothing was changed.');
-      b.disabled = true; try { close(await call('product_update', body)); } catch (err) { show(err.message); b.disabled = false; }
-    })
+    onMount: (el, close) => {
+      ph = wirePhoto(el);
+      $('#fs', el).addEventListener('click', async e => {
+        const b = e.target, show = m => $('#fe', el).innerHTML = `<div class="err">${esc(m)}</div>`;
+        const body = { code: p.c, reason: $('#f_why', el).value };
+        const n = $('#f_name', el).value, k = $('#f_cat', el).value, pr = Number($('#f_price', el).value), g = Number($('#f_gst', el).value);
+        if (n !== p.n) body.name = n; if (k !== p.k) body.category = k; if (pr !== p.p) body.price = pr; if (g !== p.g) body.gst = g;
+        if ($('#f_rack', el)) {
+          const rk = $('#f_rack', el).value.trim(), hs = $('#f_hsn', el).value.trim();
+          if (rk !== (p.rk || '')) body.rack = rk; if (hs !== (p.hs || '')) body.hsn = hs; if (ph.data) body.photo = ph.data;
+          const cnt = $('#f_cnt', el)?.value.trim(); if (cnt) { if (!/^\d+$/.test(cnt)) return show('Counted stock must be a whole number.'); if (+cnt !== st) body.count = +cnt; }
+        }
+        if (body.reason.trim().length < 3) return show('Write the reason.'); if (Object.keys(body).length < 3) return show('Nothing was changed.');
+        b.disabled = true; b.textContent = 'Saving...';
+        try { close(await call('product_update', body)); } catch (err) { show(err.message); b.disabled = false; b.textContent = 'Save change'; }
+      });
+    }
   });
-  if (r) { toast('Saved. Change is recorded.', 'ok'); await refreshCatalogue(true); screenItems(); }
+  if (r) { toast('Saved. Change is recorded.', 'ok'); await refreshCatalogue(true); refreshStock(); screenItems(); }
 }
 
 /* ------------------------------ BILLS ------------------------------ */
@@ -475,9 +707,77 @@ async function changePin() {
 /* ------------------------------ ADMIN ------------------------------ */
 let adminTab = 'users';
 function screenAdmin() {
-  $('#view').innerHTML = `<div class="seg" id="as">${[['users', 'Users'], ['checks', 'Checks'], ['audit', 'Audit'], ['rules', 'Backup']].map(([k, n]) => `<button data-k="${k}" class="${adminTab === k ? 'on' : ''}">${n}</button>`).join('')}</div><div id="ab" style="margin-top:12px"></div>`;
+  const tabs = [['users', 'Users'], ['products', 'Products'], ['checks', 'Checks'], ['audit', 'Audit'], ['rules', 'Settings']];
+  $('#view').innerHTML = `<div class="seg" id="as">${tabs.map(([k, n]) => `<button data-k="${k}" class="${adminTab === k ? 'on' : ''}">${n}</button>`).join('')}</div><div id="ab" style="margin-top:12px"></div>`;
   $$('#as button').forEach(b => b.addEventListener('click', () => { adminTab = b.dataset.k; screenAdmin(); }));
-  ({ users: adminUsers, checks: adminChecks, audit: adminAudit, rules: adminRules }[adminTab])();
+  ({ users: adminUsers, products: adminProducts, checks: adminChecks, audit: adminAudit, rules: adminRules }[adminTab])();
+}
+/** Reads the supplier Excel list: every sheet that has a "Code" header row. Supplier = sheet name. */
+function parseBook(wb) {
+  const out = [];
+  wb.SheetNames.forEach(name => {
+    const a = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '', raw: true });
+    let h = -1; for (let r = 0; r < Math.min(8, a.length); r++) if (a[r].some(v => String(v).trim().toLowerCase() === 'code')) { h = r; break; }
+    if (h < 0) return;
+    const hd = a[h].map(v => String(v).trim().toLowerCase()), col = (...ks) => hd.findIndex(x => ks.some(k => x.startsWith(k)));
+    const ci = col('code'), di = col('description', 'product', 'item', 'name'), si = col('stock'), pi = col('selling', 'price', 'rate'), ri = col('rack'), hi = col('hsn');
+    if (ci < 0 || pi < 0) return;
+    for (let r = h + 1; r < a.length; r++) {
+      const row = a[r], c = String(row[ci] ?? '').trim(); if (!c) continue;
+      out.push({ c, n: String(row[di] ?? '').split('\n')[0].replace(/\s+/g, ' ').trim(), p: Number(String(row[pi]).replace(/[₹,\s]/g, '')) || 0, stk: si >= 0 && row[si] !== '' ? Number(row[si]) : '', rk: ri >= 0 ? String(row[ri]).trim() : '', hs: hi >= 0 ? String(row[hi]).trim() : '', sup: name.trim() });
+    }
+  });
+  return out;
+}
+async function adminProducts() {
+  const box = $('#ab');
+  if (!v11()) { box.innerHTML = '<div class="note">Update the server (Code.gs version 1.1) to use the list import.</div>'; return; }
+  box.innerHTML = `<div class="card"><h2 style="margin-top:0">Update products from the supplier Excel list</h2>
+    <p class="mute small">Choose the product list file (.xlsx). Every sheet with a <b>Code</b> column is read: code, description, stock, selling price, rack, HSN. You see a preview first; nothing changes until you press Apply. Products not in the file are left alone. Nothing is deleted.</p>
+    <label class="btn pri block" style="text-align:center;color:#fff;margin:0">Choose Excel file<input type="file" id="xf" accept=".xlsx,.xls,.csv" hidden></label></div><div id="xp"></div>
+    <div class="note">Day-to-day changes (one price, a new photo, a shelf count) are quicker in <b>Items › tap the item › Edit</b>.</div>`;
+  let rows = null;
+  const preview = async () => {
+    const out = $('#xp'); out.innerHTML = '<div class="empty">Comparing with the product list...</div>';
+    try {
+      const d = await call('product_import', { rows, dry: true, names: $('#xn')?.checked });
+      const tbl = (head, body) => `<div style="overflow-x:auto"><table class="small"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${body}</table></div>`;
+      const f = v => v === '' || v == null ? '-' : esc(v);
+      out.innerHTML = `<div class="card"><h2 style="margin-top:0">Preview</h2>
+        <div class="kpis"><div class="kpi k4"><small>Changes</small><b>${d.changes}</b></div><div class="kpi k1"><small>New items</small><b>${d.adds}</b></div><div class="kpi k3"><small>Stock differs</small><b>${d.counts}</b></div><div class="kpi k2"><small>Skipped</small><b>${d.skipped.length}</b></div></div>
+        ${d.changes ? `<details open><summary><b>Price, rack, HSN, photo changes (${d.changes})</b></summary>${tbl(['Code', 'Item', 'What changes'], d.changeList.map(c => `<tr><td>${esc(c.c)}</td><td>${esc(c.n.slice(0, 40))}</td><td>${Object.keys(c.ch).map(k => `${k}: ${f(c.ch[k][0])} → <b>${f(c.ch[k][1])}</b>`).join('<br>')}</td></tr>`).join(''))}</details>` : ''}
+        ${d.adds ? `<details open><summary><b>New items (${d.adds})</b> · category is a best guess, fix it later in Items</summary>${tbl(['Code', 'Name', 'Price', 'Stock', 'Category'], d.addList.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.n.slice(0, 40))}</td><td>${money(x.p)}</td><td>${x.stk}</td><td>${esc(x.k)}</td></tr>`).join(''))}</details>` : ''}
+        ${d.counts ? `<details><summary><b>Stock in the file differs from the app (${d.counts})</b></summary>${tbl(['Code', 'Item', 'App', 'File'], d.countList.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.n.slice(0, 40))}</td><td>${x.from}</td><td>${x.to}${x.ok ? '' : ' <span class="warn">too low</span>'}</td></tr>`).join(''))}</details>` : ''}
+        ${d.skipped.length ? `<details><summary><b>Skipped (${d.skipped.length})</b></summary>${d.skipped.map(x => `<div class="small">${esc(x.c)}: ${esc(x.why)}</div>`).join('')}</details>` : ''}
+        <label style="display:flex;gap:8px;align-items:center;color:inherit"><input id="xn" type="checkbox" style="width:auto;min-height:0" ${$('#xn')?.checked ? 'checked' : ''}> Also replace product names with the file's descriptions</label>
+        <label style="display:flex;gap:8px;align-items:flex-start;color:inherit"><input id="xs" type="checkbox" style="width:auto;min-height:0;margin-top:3px"> Also set stock to the counts in the file. Only tick this if the file's Stock Qty is a fresh shelf count.</label>
+        <button class="btn ok block" id="xa" style="margin-top:12px" ${d.changes + d.adds + d.counts ? '' : 'disabled'}>Apply to the product list</button></div>`;
+      $('#xn').addEventListener('change', preview);
+      const xa = $('#xa'); xa.addEventListener('click', busyBtn(xa, async () => {
+        if (!await askYes('Apply the list?', `${d.changes} change(s), ${d.adds} new item(s)${$('#xs').checked ? `, ${d.counts} stock correction(s)` : ''}. Every change is recorded in the audit with your name.`, 'Apply')) return;
+        try {
+          const r = await call('product_import', { rows, names: $('#xn').checked, stock: $('#xs').checked });
+          toast(`Done: ${r.changes} changed, ${r.adds} added${r.stockApplied ? ', ' + r.stockApplied + ' stock corrected' : ''}.`, 'ok');
+          await refreshCatalogue(true); refreshStock(); $('#xp').innerHTML = '<div class="note">Product list updated. Open Items to see the photos and prices.</div>';
+        } catch (e) { fail(e); }
+      }));
+    } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  };
+  $('#xf').addEventListener('change', async e => {
+    const file = e.target.files?.[0]; if (!file) return;
+    $('#xp').innerHTML = '<div class="empty">Reading the file...</div>';
+    try {
+      await loadScript('vendor/xlsx.mini.min.js');
+      const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      rows = parseBook(wb);
+      if (!rows.length) { $('#xp').innerHTML = '<div class="err">No sheet with a "Code" column and a price column was found.</div>'; return; }
+      // photos already on the website (img/p/<code>.jpg) are linked automatically
+      let have = new Set(); try { have = new Set(await (await fetch(SITE + 'img/p/index.json', { cache: 'no-cache' })).json()); } catch { }
+      rows.forEach(r => { const k = r.c.toUpperCase().replace(/\s+/g, ''); if (have.has(k)) r.ph = 'img/p/' + k + '.jpg'; });
+      toast(`Read ${rows.length} rows from ${new Set(rows.map(r => r.sup)).size} sheet(s).`);
+      preview();
+    } catch (err) { $('#xp').innerHTML = `<div class="err">${esc(err.message || 'Could not read the file.')}</div>`; }
+  });
 }
 async function adminUsers() {
   const box = $('#ab'); box.innerHTML = '<div class="empty">Loading...</div>';
@@ -521,7 +821,7 @@ async function adminAudit(action = '') {
   const box = $('#ab'); box.innerHTML = '<div class="empty">Loading...</div>';
   try {
     const a = await call('audit_list', { action, limit: 200 });
-    box.innerHTML = `<select id="af">${['', 'BILL', 'VOID', 'PRODUCT_ADD', 'PRODUCT_EDIT', 'PURCHASE_ADD', 'USER_CREATE', 'USER_EDIT', 'LOGIN', 'LOGIN_FAIL', 'DENIED', 'BACKUP'].map(x => `<option value="${x}" ${x === action ? 'selected' : ''}>${x || 'All actions'}</option>`).join('')}</select>
+    box.innerHTML = `<select id="af">${['', 'BILL', 'VOID', 'PRODUCT_ADD', 'PRODUCT_EDIT', 'PRODUCT_IMPORT', 'SETTINGS', 'PURCHASE_ADD', 'USER_CREATE', 'USER_EDIT', 'LOGIN', 'LOGIN_FAIL', 'DENIED', 'BACKUP'].map(x => `<option value="${x}" ${x === action ? 'selected' : ''}>${x || 'All actions'}</option>`).join('')}</select>
     <div class="card" style="margin-top:10px">${a.length ? a.map(r => `<div style="padding:7px 0;border-bottom:1px solid var(--line)"><div class="row" style="justify-content:space-between"><b class="small">${esc(r.action)} ${esc(r.ref)}</b><span class="mute small">${esc(String(r.time).slice(5, 16))}</span></div><div class="mute small">${esc(r.user)} (${esc(r.role)}) ${esc(String(r.detail).slice(0, 160))}</div></div>`).join('') : '<div class="empty">Nothing yet.</div>'}</div>`;
     $('#af').addEventListener('change', e => adminAudit(e.target.value));
   } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
@@ -530,10 +830,15 @@ async function adminRules() {
   const box = $('#ab'); box.innerHTML = '<div class="empty">Loading...</div>';
   try {
     const t = await call('settings_get');
-    box.innerHTML = `<div class="card"><h2 style="margin-top:0">Backup</h2><p class="mute small">A full copy of the workbook is saved to Drive every night at 2 am (last ${t.backupsKeep} kept). Press to make one right now.</p><button class="btn ok block" id="bk">Back up now</button></div>
-    <div class="card"><h2 style="margin-top:0">Billing rules</h2><label>Most discount staff can give (%)</label><input id="md" inputmode="numeric" value="${t.maxDisc}"><label>Ask to confirm when a bill is above (₹)</label><input id="bb" inputmode="numeric" value="${t.bigBill}"><button class="btn pri block" id="sv" style="margin-top:12px">Save rules</button></div>`;
+    box.innerHTML = `${v11() ? `<div class="card"><h2 style="margin-top:0">Payment QR (UPI)</h2><p class="mute small">The bill screen shows a QR with the exact amount when GPay / UPI is chosen. Use the shop's UPI ID (from GPay / PhonePe / bank app), like <b>metronexora@okaxis</b>.</p>
+      <label>Shop UPI ID</label><input id="ui" value="${esc(t.upiId || '')}" placeholder="name@bank" autocapitalize="none"><label>Name shown on the payment</label><input id="un2" value="${esc(t.upiName || S.config.shop || '')}" maxlength="40">
+      <div class="row" style="margin-top:12px"><button class="btn pri grow" id="usv">Save UPI</button><button class="btn ghost grow" id="utest">Test QR ₹1</button></div></div>` : ''}
+    <div class="card"><h2 style="margin-top:0">Backup</h2><p class="mute small">A full copy of the workbook is saved to Drive every night at 2 am (last ${t.backupsKeep} kept). Press to make one right now.</p><button class="btn ok block" id="bk">Back up now</button></div>
+    <div class="card"><h2 style="margin-top:0">Billing rules</h2><label>Most discount staff can give (%) - also applies to combos and round-off</label><input id="md" inputmode="numeric" value="${t.maxDisc}"><label>Ask to confirm when a bill is above (₹)</label><input id="bb" inputmode="numeric" value="${t.bigBill}"><button class="btn pri block" id="sv" style="margin-top:12px">Save rules</button></div>`;
     const bk = $('#bk'); bk.addEventListener('click', busyBtn(bk, async () => { try { const r = await call('backup_now'); toast('Saved: ' + r.name, 'ok'); } catch (e) { fail(e); } }));
-    const sv = $('#sv'); sv.addEventListener('click', busyBtn(sv, async () => { try { await call('settings_set', { maxDisc: $('#md').value, bigBill: $('#bb').value }); toast('Rules saved.', 'ok'); } catch (e) { fail(e); } }));
+    const sv = $('#sv'); sv.addEventListener('click', busyBtn(sv, async () => { try { await call('settings_set', { maxDisc: $('#md').value, bigBill: $('#bb').value }); S.config.maxDisc = Number($('#md').value); toast('Rules saved.', 'ok'); } catch (e) { fail(e); } }));
+    const usv = $('#usv'); usv?.addEventListener('click', busyBtn(usv, async () => { try { const r = await call('settings_set', { upiId: $('#ui').value.trim(), upiName: $('#un2').value.trim() }); S.config.upiId = r.upiId; S.config.upiName = r.upiName || S.config.shop; store.set('mn.sess', { token, user: S.user, config: S.config }); toast('UPI saved. The QR now shows on the bill screen.', 'ok'); } catch (e) { fail(e); } }));
+    $('#utest')?.addEventListener('click', () => { if (!S.config.upiId) return toast('Save the UPI ID first.', 'bad'); qrModal(100); });
   } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 

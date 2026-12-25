@@ -12,7 +12,7 @@
     { username: 'staff', name: 'Demo Staff', role: 'staff', pin: 'demo-staff', active: true },
     { username: 'viewer', name: 'Demo Viewer', role: 'viewer', pin: 'demo-view', active: true }
   ];
-  const state = { products: null, stock: {}, bills: [], audit: [], customers: [{ n: 'Walk-in', ph: '' }], ver: 1, n: 0, tokens: {}, cfg: { maxDisc: 15, bigBill: 20000, backupsKeep: 30 } };
+  const state = { products: null, stock: {}, bills: [], audit: [], customers: [{ n: 'Walk-in', ph: '' }], ver: 1, n: 0, tokens: {}, cfg: { maxDisc: 15, bigBill: 20000, backupsKeep: 30, upiId: 'metronexora@okaxis', upiName: 'Metro Nexora' } };
   const MODES = ['Cash', 'GPay / UPI', 'Card', 'Bank Transfer', 'Credit'];
   const now = () => new Date();
   const ymd = d => { const t = new Date(d.getTime() + 330 * 60000); return t.toISOString().slice(0, 10); };
@@ -25,7 +25,7 @@
     if (state.products) return;
     let items = [];
     try { items = (await (await fetch('../data/catalogue.json')).json()).items; } catch (e) { items = []; }
-    state.products = items.map(x => ({ c: x.c, n: x.n, p: x.p, g: 18, k: x.k, r: 2, x: 0 }));
+    state.products = items.map(x => ({ c: x.c, n: x.n, p: x.p, g: 18, k: x.k, r: 2, x: 0, i: x.i || '', rk: '' }));
     state.products.push({ c: 'COMBO 1', n: 'COMBO pack (Trimmer + Water bottle + Torch)', p: 499, g: 0, k: 'Combos', r: 0, x: 1 }, { c: 'MNBAT', n: 'BATTERY 2A / 3A', p: 20, g: 0, k: 'Batteries', r: 0, x: 1 });
     state.products.forEach(p => { state.stock[p.c] = p.x ? 0 : (hash(p.c) % 9); });
     // a few sample bills so the Home screen has something to show
@@ -48,9 +48,7 @@
     customer_add: (u, p) => { state.customers.push({ n: p.name, ph: p.phone || '' }); return state.customers; },
     bill_create(u, p) {
       const lines = p.lines || []; if (!lines.length) err('Add at least one item.');
-      if (p.mode === 'Credit' && !(p.customer || '').trim()) err('Credit bill needs the customer name.');
-      if (!MODES.includes(p.mode)) err('Choose how the customer paid.');
-      const seen = state.bills.find(b => b.clientId === p.clientId); if (seen) return Object.assign({ replay: true }, seen);
+            const seen = state.bills.find(b => b.clientId === p.clientId); if (seen) return Object.assign({ replay: true }, seen);
       const force = p.force || {}, conf = [], out = []; let tot = 0;
       lines.forEach((l, i) => {
         const x = state.products.find(q => q.c === String(l.code).toUpperCase()); if (!x) err('Line ' + (i + 1) + ': code not found.');
@@ -62,12 +60,22 @@
           rate = Number(l.price);
         }
         if (!x.x && p.type !== 'Return' && l.qty > state.stock[x.c]) conf.push({ key: 'stock:' + x.c, msg: x.c + ': stock shows ' + state.stock[x.c] + ', you are selling ' + l.qty + '. Stock count may be old. Continue?' });
-        const amt = Math.round(l.qty * rate * 100) / 100; tot += amt; out.push({ code: x.c, name: x.n, qty: l.qty, rate, amt, g: x.g });
+        const amt = Math.round(l.qty * rate * 100) / 100; out.push({ code: x.c, name: x.n, qty: l.qty, rate, amt, g: x.g, list: x.p, listP: Math.round(l.qty * x.p * 100), amtP: Math.round(l.qty * rate * 100), x: x.x });
       });
+      const spread = (T, w) => { let s = w.reduce((a, b) => a + b, 0) || 1; const o = [], rm = []; let acc = 0; w.forEach((x, i) => { const e = T * x / s, f = Math.floor(e); o.push(f); acc += f; rm.push([e - f, i]); }); rm.sort((a, b) => b[0] - a[0]); for (let k = 0; k < T - acc; k++) o[rm[k % rm.length][1]]++; return o; };
+      (p.deals || []).forEach(d => { const idx = d.codes.map(c => out.findIndex(o => o.code === c)); if (idx.some(i => i < 0)) err('Combo item is not on the bill.'); const parts = spread(Math.round(d.total * 100), idx.map(i => out[i].amtP)); idx.forEach((i, j) => { out[i].amtP = parts[j]; out[i].note = 'combo'; }); });
+      let totP = out.reduce((a, o) => a + o.amtP, 0);
+      if (p.finalTotal) { const fp = Math.round(p.finalTotal * 100); const parts = spread(fp, out.map(o => o.amtP)); out.forEach((o, i) => { o.amtP = parts[i]; o.note = 'rounded'; }); totP = fp; }
+      out.forEach(o => { if (!o.x && u.role !== 'admin' && o.amtP < o.listP * (1 - 15.5 / 100)) err(o.code + ': total discount is more than 15%. Ask the admin.'); o.amt = o.amtP / 100; o.rate = Math.round(o.amt / o.qty * 100) / 100; });
+      tot = totP / 100;
+      const pays = (p.payments && p.payments.length ? p.payments : [{ mode: p.mode, amt: tot }]).map(x => ({ mode: x.mode, amt: Number(x.amt) }));
+      pays.forEach(x => { if (!MODES.includes(x.mode)) err('Choose how the customer paid.'); if (!(x.amt > 0)) err('Each payment part needs an amount above 0.'); });
+      if (Math.abs(pays.reduce((a, x) => a + x.amt, 0) - tot) > 0.01) err('Payment parts do not add up to the bill.');
+      if (pays.some(x => x.mode === 'Credit') && !(p.customer || '').trim()) err('Credit bill needs the customer name.');
       if (tot > 20000) conf.push({ key: 'big', msg: 'Bill total is Rs ' + tot + ' - larger than usual. Continue?' });
       const pend = conf.filter(c => !force[c.key]); if (pend.length) return { confirm: pend };
       const d = now(), n = state.bills.length + 1;
-      const bill = { clientId: p.clientId, billNo: 'MN' + ymd(d).slice(2).replace(/-/g, '') + '-' + String(n).padStart(3, '0'), date: ymd(d), time: hm(d), type: p.type, mode: p.mode, customer: p.customer || '', phone: p.phone || '', by: u.username, lines: out, total: Math.round(tot * 100) / 100, gstIncluded: Math.round(out.reduce((a, l) => a + l.amt * l.g / (100 + l.g), 0) * 100) / 100, voided: false, shop: { name: 'Metro Nexora', gstin: '33ACIFM9066G1ZZ', width: 80 } };
+      const bill = { clientId: p.clientId, billNo: 'MN' + ymd(d).slice(2).replace(/-/g, '') + '-' + String(n).padStart(3, '0'), date: ymd(d), time: hm(d), type: p.type, mode: pays.length > 1 ? pays.map(x => x.mode + ' ' + x.amt).join(' + ') : pays[0].mode, payments: pays, key: 'DEMOKEY00000', saved: Math.round(out.reduce((a, o) => a + o.listP, 0) - totP) / 100, customer: p.customer || '', phone: p.phone || '', by: u.username, lines: out.map(o => ({ code: o.code, name: o.name, qty: o.qty, rate: o.rate, amt: o.amt, g: o.g, note: o.note || '' })), total: Math.round(tot * 100) / 100, gstIncluded: Math.round(out.reduce((a, l) => a + l.amt * l.g / (100 + l.g), 0) * 100) / 100, voided: false, shop: { name: 'Metro Nexora', gstin: '33ACIFM9066G1ZZ', width: 80 } };
       state.bills.push(bill);
       out.forEach(l => { if (!state.products.find(q => q.c === l.code).x) state.stock[l.code] += (p.type === 'Return' ? l.qty : -l.qty); });
       if (bill.customer && !state.customers.find(c => c.n.toLowerCase() === bill.customer.toLowerCase())) state.customers.push({ n: bill.customer, ph: bill.phone });
@@ -105,7 +113,26 @@
       if (p.name != null && p.name !== x.n) { ch.name = [x.n, p.name]; x.n = p.name; }
       if (p.gst != null && Number(p.gst) !== x.g) { ch.gst = [x.g, Number(p.gst)]; x.g = Number(p.gst); }
       if (p.category != null && p.category !== x.k) { ch.category = [x.k, p.category]; x.k = p.category; }
+      if (p.rack != null && p.rack !== x.rk) { ch.rack = [x.rk, p.rack]; x.rk = p.rack; }
+      if (p.hsn != null && p.hsn !== x.hs) { ch.hsn = [x.hs, p.hsn]; x.hs = p.hsn; }
+      if (p.photo) { ch.photo = ['', 'new']; x.i = p.photo; }
+      if (p.count != null) { ch['stock count'] = [state.stock[x.c], p.count]; state.stock[x.c] = p.count; }
       if (!Object.keys(ch).length) err('Nothing was changed.'); state.ver++; log(u, 'PRODUCT_EDIT', p.code, { why: p.reason, changes: ch }); return { code: p.code, changes: ch };
+    },
+    product_import(u, p) {
+      const changes = [], adds = [], counts = [], skipped = [];
+      (p.rows || []).forEach(r => {
+        const c = String(r.c).toUpperCase().replace(/\s+/g, ''); if (!/^MN[0-9][0-9A-Z]{1,7}$/.test(c)) { skipped.push({ c: r.c, why: 'code is not like MN123' }); return; }
+        const x = state.products.find(q => q.c === c);
+        if (x) { const ch = {}; if (r.p > 0 && r.p !== x.p) ch.price = [x.p, r.p]; if (r.rk && r.rk !== x.rk) ch.rack = [x.rk, r.rk]; if (r.ph && r.ph !== x.i) ch.photo = [x.i, r.ph]; if (p.names && r.n && r.n !== x.n) ch.name = [x.n, r.n]; if (Object.keys(ch).length) changes.push({ c, n: x.n, ch, x, r }); if (r.stk !== '' && r.stk !== state.stock[c]) counts.push({ c, n: x.n, from: state.stock[c], to: r.stk, ok: true }); }
+        else if (r.p > 0 && r.n) adds.push({ c, n: r.n, p: r.p, stk: r.stk || 0, k: 'Toys', ph: r.ph }); else skipped.push({ c, why: 'new item needs a name and a price' });
+      });
+      const out = { changes: changes.length, adds: adds.length, counts: counts.length, skipped, changeList: changes.map(c => ({ c: c.c, n: c.n, ch: c.ch })), addList: adds, countList: counts, badCounts: 0 };
+      if (p.dry) return out;
+      changes.forEach(c => { if (c.ch.price) c.x.p = c.r.p; if (c.ch.rack) c.x.rk = c.r.rk; if (c.ch.photo) c.x.i = c.r.ph; if (c.ch.name) c.x.n = c.r.n; });
+      adds.forEach(a => { state.products.push({ c: a.c, n: a.n, p: a.p, g: 18, k: a.k, r: 2, x: 0, i: a.ph || '', rk: '' }); state.stock[a.c] = a.stk; });
+      if (p.stock) counts.forEach(c => state.stock[c.c] = c.to);
+      state.ver++; log(u, 'PRODUCT_IMPORT', '', { changed: changes.length, added: adds.length }); out.applied = true; out.stockApplied = p.stock ? counts.length : 0; return out;
     },
     bill_void(u, p) {
       const b = state.bills.find(x => x.billNo === p.billNo); if (!b) err('Bill not found.'); if (b.voided) err('This bill is already voided.');
@@ -118,9 +145,9 @@
     audit_list: (u, p) => state.audit.filter(a => (!p.action || a.action === p.action)).slice(0, 200),
     mistakes: () => ({ days: 7, count: 2, items: [{ sev: 'med', kind: 'GST 0% on taxable product', row: 0, date: '', code: '', msg: 'Demo: lines recorded at 0% GST although the product carries GST.' }, { sev: 'low', kind: 'No price', row: 0, date: '', code: 'MN235', msg: 'MN235 Pet hair roller has no selling price.' }] }),
     backup_now: () => ({ name: 'Metro Nexora backup (demo)' }),
-    settings_get: () => state.cfg, settings_set: (u, p) => Object.assign(state.cfg, p)
+    settings_get: () => state.cfg, settings_set: (u, p) => { if (p.upiId != null && p.upiId && !/^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9.-]{2,40}$/.test(p.upiId)) err('UPI ID looks wrong.'); return Object.assign(state.cfg, p); }
   };
-  const config = () => ({ shop: 'Metro Nexora', gstin: '33ACIFM9066G1ZZ', modes: MODES, types: ['Sale', 'Return', 'Exchange'], gstRates: [0, 5, 12, 18, 28], width: 80, categories: [...new Set((state.products || []).map(p => p.k))].filter(k => k && k !== 'CHECK' && k !== 'Combos' && k !== 'Batteries').sort(), maxDisc: 15, bigBill: 20000, defaultReorder: 2, version: 'demo' });
+  const config = () => ({ shop: 'Metro Nexora', gstin: '33ACIFM9066G1ZZ', modes: MODES, types: ['Sale', 'Return', 'Exchange'], gstRates: [0, 5, 12, 18, 28], width: 80, categories: [...new Set((state.products || []).map(p => p.k))].filter(k => k && k !== 'CHECK' && k !== 'Combos' && k !== 'Batteries').sort(), maxDisc: 15, bigBill: 20000, defaultReorder: 2, version: 'demo', upiId: state.cfg.upiId, upiName: state.cfg.upiName });
 
   window.MN_MOCK = {
     async login(username, pin) {
