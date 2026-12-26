@@ -10,7 +10,9 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://www.metronexora.com/">
 <meta name="theme-color" content="#14213d">
-<link rel="icon" type="image/svg+xml" href="app/icon.svg">
+<link rel="icon" type="image/png" href="img/favicon.png">
+<link rel="apple-touch-icon" href="app/apple-touch-icon.png">
+<meta property="og:image" content="https://www.metronexora.com/img/logo-sm.png">
 <script type="application/ld+json" id="ld"></script>
 <style>
 :root{--navy:#14213d;--navy2:#1d2d52;--orange:#e8772e;--orange2:#ff9a52;--teal:#12907c;--cream:#fff8f1;--ink:#1b2236;--mute:#5d667b;--line:#e8e4dc;--r:18px}
@@ -25,7 +27,8 @@ img,svg{max-width:100%}a{color:inherit}
 .btn.dark{background:var(--navy);color:#fff}
 header.nav{position:sticky;top:0;z-index:20;background:rgba(20,33,61,.94);backdrop-filter:blur(8px);color:#fff}
 .nav .wrap{display:flex;align-items:center;justify-content:space-between;height:62px}
-.logo{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.04em;text-decoration:none}
+.logo{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.04em;text-decoration:none}.lbadge{background:#fff;border-radius:9px;padding:4px 6px;display:inline-flex;line-height:0}.lbadge img{height:26px;width:auto}
+.logocard{background:#fff;border-radius:24px;padding:26px 24px 18px;box-shadow:0 18px 50px rgba(0,0,0,.35);text-align:center;max-width:470px;justify-self:center;width:100%}.logocard img{width:100%;height:auto;display:block}.ldt{margin-top:10px;font-weight:800;letter-spacing:.18em;font-size:13px;color:#1b2a5a}.ldt i{color:#e8772e;font-style:normal;margin:0 4px}
 .nav nav{display:flex;gap:22px;align-items:center}.nav nav a{text-decoration:none;font-weight:600;font-size:15px;opacity:.9}.nav nav a:hover{opacity:1;color:var(--orange2)}
 @media(max-width:700px){.nav nav a.hide-s{display:none}.nav nav{gap:12px}.logo{font-size:14px}}
 .hero{position:relative;background:radial-gradient(1000px 500px at 85% -10%,#2b4378 0,transparent 60%),radial-gradient(700px 400px at 0 110%,#7a3a14 0,transparent 55%),var(--navy);color:#fff;overflow:hidden}
@@ -122,20 +125,20 @@ footer{background:#0d1530;color:#aeb6cc;padding:30px 0 90px;font-size:14px}foote
 </head>
 <body>
 <header class="nav"><div class="wrap">
-  <a class="logo" href="#top" aria-label="Metro Nexora home"><svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#e8772e"/><path d="M7 23V9l9 9 9-9v14" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/></svg><span id="brand">METRO NEXORA</span></a>
+  <a class="logo" href="#top" aria-label="Metro Nexora home"><span class="lbadge"><img src="img/logo-mark.png" alt="" width="52" height="26"></span><span id="brand">METRO NEXORA</span></a>
   <nav><a class="hide-s" href="#shop">Shop</a><a class="hide-s" href="#how">How to order</a><a href="#visit">Visit us</a><a class="btn wa" style="min-height:40px;padding:0 16px" id="navWa" href="#">WhatsApp</a></nav>
 </div></header>
 
 <main id="top">
 <section class="hero" style="padding:0"><div class="wrap">
   <div>
-    <span class="eyebrow">Now open for orders on WhatsApp</span>
+    <span class="eyebrow">Global products for a better India</span>
     <h1>Smart finds for <em>home, kids</em> and gifting.</h1>
     <p class="lead" id="lead">Toys, bottles, lights, gadgets and everyday helpers, picked for use and priced at honest shop rates. Browse what is on the shelf right now and order in one tap.</p>
     <div class="cta"><a class="btn wa" id="heroWa" href="#">Order on WhatsApp</a><a class="btn ghost" href="#shop">Browse the catalogue</a></div>
     <div class="stats"><div><b id="sCount">200+</b><span>products listed</span></div><div><b id="sCats">13</b><span>categories</span></div><div><b>1 tap</b><span>to order on WhatsApp</span></div></div>
   </div>
-  <div class="collage" aria-hidden="true"><div class="blob b1">🧸<small>TOYS</small></div><div class="blob b2">💧<small>BOTTLES</small></div><div class="blob b3">💡<small>LIGHTS</small></div><div class="blob b4">🎁<small>GIFTS</small></div></div>
+  <div class="logocard"><img src="img/logo-sm.png" alt="Metro Nexora: Global products for a better India" width="600" height="313"><div class="ldt">IMPORT <i>•</i> DISTRIBUTE <i>•</i> DELIVER</div></div>
 </div></section>
 
 <div class="strip"><div class="wrap"><div><i>🏷️</i>Shop prices, GST included</div><div><i>✅</i>Stock shown live</div><div><i>💬</i>Order and ask on WhatsApp</div><div><i>🛍️</i>Pick up or ask about delivery</div></div></div>

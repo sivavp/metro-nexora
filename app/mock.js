@@ -83,7 +83,7 @@
       log(u, 'BILL', bill.billNo, { total: bill.total });
       return bill;
     },
-    bills_today: (u, p) => state.bills.filter(b => b.date === ymd(now()) && (u.role !== 'staff' || b.by === u.username || p.all)).slice().reverse(),
+    bills_today: (u, p) => state.bills.filter(b => b.date === (p.date || ymd(now())) && (u.role !== 'staff' || b.by === u.username || p.all)).slice().reverse(),
     bill_get(u, p) { const b = state.bills.find(x => x.billNo === p.billNo); if (!b) err('Bill not found.'); return Object.assign({ shop: { name: 'Metro Nexora', gstin: '33ACIFM9066G1ZZ', width: 80 } }, b); },
     day_status(u) {
       const t = ymd(now()); if (!state.day || state.day.date !== t) state.day = { date: t, status: 'Open', opening: 1200, openCount: null, openedBy: 'auto', openedAt: '', counted: null, closedBy: '', closedAt: '', note: '' };
@@ -121,6 +121,8 @@
       return { from: p.from, to: p.to, days, totals: { net, gst, taxable: net - gst, bills, diff, gross: net, returns: 0, voids: 0 }, modes: Object.values(modes), gst: Object.values(rates) };
     },
     owner_mail: () => ({ sent: 'o***@example.com', name: 'MetroNexora_demo.csv' }),
+    bill_delete(u, p) { if (u.role === 'staff') err('Your login is not allowed to do this.', 'DENIED'); if (String(p.confirm).toUpperCase() !== p.billNo) err('Type the bill number to confirm.'); const i = state.bills.findIndex(b => b.billNo === p.billNo); if (i < 0) err('Bill not found.'); state.bills.splice(i, 1); log(u, 'BILL_DELETE', p.billNo, { reason: p.reason }); return { deleted: p.billNo, lines: 1 }; },
+    test_reset(u, p) { if (String(p.confirm).toUpperCase() !== 'DELETE ALL') err('Type DELETE ALL to confirm.'); const n = state.bills.length; state.bills = []; state.day = null; state.moves = []; return { cleared: n, backup: 'Metro Nexora backup (demo)' }; },
     my_today(u) {
       const mine = state.bills.filter(b => b.by === u.username && b.date === ymd(now()) && !b.voided);
       const sum = f => Math.round(mine.filter(f).reduce((a, b) => a + (b.type === 'Return' ? 0 : b.total), 0) * 100) / 100;

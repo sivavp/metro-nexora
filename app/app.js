@@ -91,8 +91,7 @@ async function shrinkPhoto(file, max = 1600) {
 function showLogin(msg) {
   $('#top').hidden = true; $('#tabs').hidden = true;
   $('#view').innerHTML = `<div class="login card">
-    <div class="logo"><svg viewBox="0 0 32 32" width="56" height="56"><rect width="32" height="32" rx="8" fill="#e8772e"/><path d="M7 23V9l9 9 9-9v14" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/></svg>
-    <h1 style="margin:0">Metro Nexora</h1><div class="mute">Shop app. Sign in with your own login.</div></div>
+    <div class="logo"><img src="${SITE}img/logo-sm.png" alt="Metro Nexora: Global products for a better India" style="width:min(260px,80%);height:auto"><div class="mute" style="margin-top:6px">Shop app. Sign in with your own login.</div></div>
     ${msg ? `<div class="err">${esc(msg)}</div>` : ''}
     <form id="lf" autocomplete="on">
       <label for="u">Username</label><input id="u" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" required>
@@ -558,7 +557,7 @@ async function billSaved(b) {
   beep();
   // Send the bill to the customer's WhatsApp straight away. Browsers allow this right after the Save tap;
   // if one blocks it, the receipt shows a big WhatsApp button instead.
-  if (b.phone && !b.replay) { let w = null; try { w = window.open(waLink(b), '_blank'); if (w) w.opener = null; } catch { } b._wa = w ? 'opened' : 'blocked'; }
+  if (b.phone && !b.replay) { try { b._wa = await sendBillPdf(b, b.phone); } catch (e) { b._wa = 'blocked'; } }
   await showBill(b, true);
   const q = $('#q'); if (q && matchMedia('(pointer:fine)').matches) q.focus();
 }
@@ -574,45 +573,170 @@ function receiptHtml(b) {
   <hr><div class="l"><b>TOTAL</b><b>${Number(b.total).toFixed(2)}</b></div>${b.saved > 0 ? `<div>You saved ${Number(b.saved).toFixed(2)}</div>` : ''}
   <div>Paid: ${(b.payments && b.payments.length > 1) ? b.payments.map(x => `${esc(x.mode)} ${Number(x.amt).toFixed(2)}`).join('<br>&nbsp;&nbsp;') : esc(payText(b))}<br>GST included: ${Number(b.gstIncluded || 0).toFixed(2)}</div><hr><div style="text-align:center">Thank you. Visit again.</div></div>`;
 }
-function printBill(b) { $('#printArea').innerHTML = receiptHtml(b); setTimeout(() => window.print(), 50); }
-function waText(b) {
-  const lines = b.lines.map(l => `${l.qty} x ${l.name.slice(0, 48)} = ₹${Number(l.amt).toFixed(2)}`).join('\n');
-  const link = billUrl(b);
-  return `*${b.shop?.name || 'Metro Nexora'}*\nBill ${b.billNo} · ${b.date}${b.type !== 'Sale' ? ' · ' + b.type.toUpperCase() : ''}\n\n${lines}\n\n*Total: ₹${Number(b.total).toFixed(2)}*\nPaid: ${payText(b)}${b.saved > 0 ? `\nYou saved ₹${Number(b.saved).toFixed(2)}` : ''}${link ? `\n\nYour bill: ${link}` : ''}\n\nThank you for shopping with us!`;
+/* ------------------------------ INVOICE (80 mm, logo, GST) -> PDF / print / WhatsApp ------------------------------
+ * Drawn on a canvas at the thermal-printer width (80 mm roll = 576 dots), twice the resolution so it is
+ * sharp on phones. The same picture becomes the PDF sent on WhatsApp and the print-out. */
+const C_ = window.MN_CONFIG || {};
+let logoImg = null;
+function loadLogo() { return logoImg || (logoImg = new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = SITE + 'img/logo-sm.png'; })); }
+const rup = n => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function inWords(n) {
+  const a = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const t = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const two = x => x < 20 ? a[x] : t[Math.floor(x / 10)] + (x % 10 ? ' ' + a[x % 10] : '');
+  const three = x => (x >= 100 ? a[Math.floor(x / 100)] + ' Hundred' + (x % 100 ? ' ' : '') : '') + (x % 100 ? two(x % 100) : '');
+  const w = x => { if (!x) return 'Zero'; let out = []; const cr = Math.floor(x / 1e7); x %= 1e7; const la = Math.floor(x / 1e5); x %= 1e5; const th = Math.floor(x / 1000); x %= 1000;
+    if (cr) out.push(w(cr) + ' Crore'); if (la) out.push(two(la) + ' Lakh'); if (th) out.push(two(th) + ' Thousand'); if (x) out.push(three(x)); return out.join(' '); };
+  const r = Math.floor(Math.abs(n)), p = Math.round((Math.abs(n) - r) * 100);
+  return 'Rupees ' + w(r) + (p ? ' and ' + two(p) + ' Paise' : '') + ' Only';
 }
-function waLink(b) {
-  let ph = String(b.phone || '').replace(/\D/g, ''); if (ph.length === 10) ph = '91' + ph;
-  return `https://wa.me/${ph}?text=${encodeURIComponent(waText(b))}`;
+async function invoiceCanvas(b) {
+  const K = 2, W = 576 * K, M = 22 * K, cw = W - 2 * M, logo = await loadLogo();
+  const cv = document.createElement('canvas'), g = cv.getContext('2d');
+  const font = (sz, wt = 400) => `${wt} ${sz * K}px Inter, "Segoe UI", Roboto, Arial, sans-serif`;
+  const ops = []; let y = M;   // two passes: measure, then draw
+  const pm = prodMap();
+  const text = (t, x, sz, wt, align = 'left', color = '#000') => ops.push(() => { g.font = font(sz, wt); g.fillStyle = color; g.textAlign = align; g.fillText(t, x, y); });
+  const wrap = (t, maxW, sz, wt) => { g.font = font(sz, wt); const words = String(t).split(/\s+/), lines = []; let cur = ''; words.forEach(w => { const tr = cur ? cur + ' ' + w : w; if (g.measureText(tr).width > maxW && cur) { lines.push(cur); cur = w; } else cur = tr; }); if (cur) lines.push(cur); return lines; };
+  const line = (dash, th = 1) => { const yy = y; ops.push(() => { g.strokeStyle = '#000'; g.lineWidth = th * K; g.setLineDash(dash ? [6 * K, 4 * K] : []); g.beginPath(); g.moveTo(M, yy); g.lineTo(W - M, yy); g.stroke(); g.setLineDash([]); }); };
+  const gap = h => { y += h * K; };
+  const row = (l, r, sz, wt, color) => { gap(sz + 4); const yy = y; ops.push(() => { g.font = font(sz, wt); g.fillStyle = color || '#000'; g.textAlign = 'left'; g.fillText(l, M, yy); g.textAlign = 'right'; g.fillText(r, W - M, yy); }); };
+  const center = (t, sz, wt, color) => { wrap(t, cw, sz, wt).forEach(l => { gap(sz + 5); const yy = y; ops.push(() => { g.font = font(sz, wt); g.fillStyle = color || '#000'; g.textAlign = 'center'; g.fillText(l, W / 2, yy); }); }); };
+  // header
+  if (logo) { const lw = cw * 0.78, lh = lw * logo.height / logo.width, yy = y; ops.push(() => g.drawImage(logo, (W - lw) / 2, yy, lw, lh)); gap(lh / K + 4); }
+  else center(b.shop?.name || 'METRO NEXORA', 26, 800);
+  center('IMPORT • DISTRIBUTE • DELIVER', 12, 700, '#1b2a5a');
+  gap(4);
+  if (C_.ADDRESS) center(C_.ADDRESS, 13, 400);
+  center([C_.WHATSAPP ? 'Ph / WhatsApp: +' + String(C_.WHATSAPP).replace(/^91/, '91 ') : '', 'www.metronexora.com'].filter(Boolean).join('  ·  '), 12, 400);
+  if (b.shop?.gstin) center('GSTIN: ' + b.shop.gstin, 13, 700);
+  gap(8); line(false, 2); gap(4);
+  center(b.type === 'Return' ? 'CREDIT NOTE (RETURN)' : b.type === 'Exchange' ? 'TAX INVOICE (EXCHANGE)' : 'TAX INVOICE', 18, 800);
+  gap(10); line(true);
+  const when = (b.date || '') + (b.time ? '  ' + String(b.time).slice(0, 5) : '');
+  row('Bill No: ' + b.billNo, when, 14, 600);
+  if (b.customer || b.phone) row('Customer: ' + (b.customer || '-').slice(0, 28), b.phone ? '+' + String(b.phone).replace(/\D/g, '').replace(/^(\d{2})(\d{5})(\d{5})$/, '$1 $2 $3') : '', 13, 400);
+  if (b.by) row('Billed by: ' + b.by, '', 12, 400, '#333');
+  gap(6); line(true);
+  // items
+  const cQ = W - M - cw * 0.47, cR = W - M - cw * 0.22;
+  gap(18); { const yy = y; ops.push(() => { g.font = font(13, 700); g.fillStyle = '#000'; g.textAlign = 'left'; g.fillText('Item', M, yy); g.textAlign = 'right'; g.fillText('Qty', cQ, yy); g.fillText('Rate', cR, yy); g.fillText('Amount', W - M, yy); }); }
+  gap(6); line(true);
+  let qty = 0; const rates = {};
+  b.lines.forEach((l, i) => {
+    const p = pm[String(l.code).toUpperCase()] || {}, nm = (l.name && l.name !== l.code ? l.name : p.n) || l.code;
+    wrap((i + 1) + '. ' + nm, cw, 14, 600).forEach(t => { gap(19); const yy = y; ops.push(() => { g.font = font(14, 600); g.fillStyle = '#000'; g.textAlign = 'left'; g.fillText(t, M, yy); }); });
+    const gr = Number(l.g ?? p.g ?? 0), sub = [l.code, p.hs ? 'HSN ' + p.hs : '', 'GST ' + gr + '%'].filter(Boolean).join(' · ');
+    gap(18); { const yy = y, q = l.qty, r = Number(l.rate), am = Number(l.amt); ops.push(() => { g.font = font(12, 400); g.fillStyle = '#444'; g.textAlign = 'left'; g.fillText(sub, M + 12 * K, yy); g.font = font(13, 400); g.fillStyle = '#000'; g.textAlign = 'right'; g.fillText(String(q), cQ, yy); g.fillText(r.toFixed(2), cR, yy); g.font = font(13, 700); g.fillText(am.toFixed(2), W - M, yy); }); }
+    qty += Number(l.qty) || 0;
+    const ga = Number(l.amt) * gr / (100 + gr), k = String(gr); rates[k] = rates[k] || { r: gr, tax: 0, gst: 0 }; rates[k].gst += ga; rates[k].tax += Number(l.amt) - ga;
+    gap(4);
+  });
+  gap(6); line(true);
+  row('Items: ' + b.lines.length + '   Qty: ' + qty, '', 13, 400);
+  gap(4); row('TOTAL', rup(b.total), 22, 800); gap(6);
+  if (b.saved > 0) row('You saved', rup(b.saved), 13, 600, '#0a7a4f');
+  center(inWords(b.total), 12, 400, '#333');
+  gap(6); line(true);
+  // GST summary
+  gap(16); { const yy = y, c1 = M + cw * 0.18, c2 = M + cw * 0.48, c3 = M + cw * 0.74; ops.push(() => { g.font = font(12, 700); g.fillStyle = '#000'; g.textAlign = 'left'; g.fillText('GST %', M, yy); g.textAlign = 'right'; g.fillText('Taxable', c2, yy); g.fillText('CGST', c3, yy); g.fillText('SGST', W - M, yy); }); }
+  Object.values(rates).sort((x, z) => x.r - z.r).forEach(v => { gap(17); const yy = y, c2 = M + cw * 0.48, c3 = M + cw * 0.74; ops.push(() => { g.font = font(12, 400); g.fillStyle = '#000'; g.textAlign = 'left'; g.fillText(v.r + '%', M, yy); g.textAlign = 'right'; g.fillText(v.tax.toFixed(2), c2, yy); g.fillText((v.gst / 2).toFixed(2), c3, yy); g.fillText((v.gst / 2).toFixed(2), W - M, yy); }); });
+  gap(4); row('GST included in total', rup(b.gstIncluded || Object.values(rates).reduce((a2, v) => a2 + v.gst, 0)), 12, 600);
+  gap(6); line(true);
+  const pays = b.payments && b.payments.length ? b.payments : [{ mode: b.mode, amt: b.total }];
+  gap(2); pays.forEach(x => row('Paid by ' + x.mode, rup(x.amt), 14, 600));
+  gap(8); line(false, 2); gap(8);
+  center('Thank you for shopping with us!', 15, 700);
+  center('Global products for a better India', 12, 400, '#333');
+  center('This is a computer generated invoice.', 10, 400, '#666');
+  gap(14);
+  cv.width = W; cv.height = Math.ceil(y);
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, cv.height); g.textBaseline = 'alphabetic';
+  y = 0; ops.forEach(f => f());   // ops captured their own y
+  if (b.voided) { g.save(); g.translate(W / 2, cv.height / 2); g.rotate(-0.5); g.font = font(90, 800); g.fillStyle = 'rgba(200,0,0,.25)'; g.textAlign = 'center'; g.fillText('CANCELLED', 0, 0); g.restore(); }
+  return cv;
+}
+async function invoicePdf(b) {
+  const cv = await invoiceCanvas(b);
+  await loadScript('vendor/jspdf.umd.min.js');
+  const wmm = 80, hmm = wmm * cv.height / cv.width;
+  const doc = new window.jspdf.jsPDF({ unit: 'mm', format: [wmm, Math.max(hmm, 60)], orientation: 'portrait', compress: true });
+  doc.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, wmm, hmm);
+  doc.setProperties({ title: 'Metro Nexora bill ' + b.billNo, author: 'Metro Nexora' });
+  const blob = doc.output('blob'), name = 'MetroNexora_' + b.billNo + '.pdf';
+  return { blob, name, cv, b64: () => doc.output('datauristring').split(',')[1] };
+}
+/** Send the PDF bill. Android app: opens the customer's WhatsApp chat with the PDF attached.
+ *  Phone browser: share sheet (pick WhatsApp). Computer: downloads the PDF and opens the chat. */
+async function sendBillPdf(b, phone) {
+  const ph = phone ? String(phone).replace(/\D/g, '').replace(/^(\d{10})$/, '91$1') : '';
+  const pdf = await invoicePdf(b), caption = `${b.shop?.name || 'Metro Nexora'} bill ${b.billNo} · ${rup(b.total)}. Thank you for shopping with us!`;
+  if (window.MNNative?.sharePdf) {
+    const r = window.MNNative.sharePdf(pdf.b64(), pdf.name, ph, caption); if (r === 'ok') return 'app';
+    if (ph) { location.href = `https://wa.me/${ph}?text=${encodeURIComponent(caption)}`; return 'text'; }   // phones older than Android 10
+  }
+  const file = new File([pdf.blob], pdf.name, { type: 'application/pdf' });
+  if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: pdf.name, text: caption }); return 'share'; } catch (e) { if (e.name === 'AbortError') return 'cancel'; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(pdf.blob); a.download = pdf.name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  if (ph) window.open(`https://wa.me/${ph}?text=${encodeURIComponent(caption + ' (PDF attached)')}`, '_blank');
+  return 'download';
+}
+async function printBill(b) {
+  try {
+    if (window.MNNative?.sharePdf) { const pdf = await invoicePdf(b); if (window.MNNative.sharePdf(pdf.b64(), pdf.name, '', 'print') === 'ok') return; }
+    const cv = await invoiceCanvas(b);
+    $('#printArea').innerHTML = `<img src="${cv.toDataURL('image/png')}" style="width:72mm;display:block;margin:0 auto">`;
+    setTimeout(() => window.print(), 80);
+  } catch (e) { fail(e); }
 }
 async function showBill(b, fresh) {
-  const wa = b.phone ? `<a class="btn ${b._wa === 'blocked' || !fresh ? 'ok' : 'ghost'} grow" style="text-align:center;text-decoration:none" href="${waLink(b)}" target="_blank" rel="noopener" data-wa>${b._wa === 'opened' ? 'WhatsApp again' : 'Send on WhatsApp'}</a>` : `<button class="btn ghost grow" data-close="wa">WhatsApp</button>`;
+  const wa = `<button class="btn ${b.phone && (b._wa === 'blocked' || !fresh) ? 'ok' : 'ghost'} grow" data-close="wa">${b._wa && b._wa !== 'blocked' ? 'WhatsApp PDF again' : 'Send PDF on WhatsApp'}</button>`;
   const act = await modal(`<div class="row" style="justify-content:space-between"><h2 style="margin:0">${fresh ? 'Bill saved' : 'Bill'} ${b.voided ? '<span class="pill void">VOID</span>' : ''}</h2><span class="pill ${b.type === 'Return' ? 'void' : 'ok'}">${esc(b.type)}</span></div>
     <div class="mute small">${esc(b.billNo)} · ${esc(b.date)} ${esc(b.time || '')}${b.customer ? ' · ' + esc(b.customer) : ''}${b.by ? ' · by ' + esc(b.by) : ''}${b.replay ? ' · (already saved earlier)' : ''}</div>
-    ${b._wa === 'opened' ? '<div class="note">WhatsApp opened with the bill. Press <b>Send</b> there.</div>' : b._wa === 'blocked' ? '<div class="note">Tap <b>Send on WhatsApp</b> to send the bill to the customer.</div>' : ''}
+    ${b._wa === 'app' || b._wa === 'share' ? '<div class="note">WhatsApp opened with the PDF bill. Press <b>Send</b> there.</div>' : b._wa === 'download' ? '<div class="note">PDF bill downloaded. Attach it in the WhatsApp chat that opened.</div>' : b._wa === 'blocked' ? '<div class="note">Tap <b>Send PDF on WhatsApp</b> to send the bill.</div>' : ''}
     <table style="margin-top:8px">${b.lines.map(l => `<tr><td>${esc(l.name)}<div class="mute small">${l.qty} × ${money(l.rate)}${l.note ? ' · ' + esc(l.note) : ''}</div></td><td class="right mono">${money(l.amt)}</td></tr>`).join('')}</table>
     <div class="row" style="justify-content:space-between;margin:10px 0 2px"><b>Total</b><b class="total mono" style="font-size:22px">${money(b.total)}</b></div>
     <div class="mute small" style="margin-bottom:10px">Paid: ${esc(payText(b))}${b.saved > 0 ? ` · customer saved ${money(b.saved)}` : ''}</div>
-    <div class="row wrap"><button class="btn ghost grow" data-close="print">Print receipt</button>${wa}</div>
-    <div class="row" style="margin-top:8px">${!fresh && isAdmin() && !b.voided ? '<button class="btn bad grow" data-close="void">Void this bill</button>' : ''}<button class="btn ok grow" data-close="done">${fresh ? 'New bill' : 'Close'}</button></div>`);
-  if (act === 'print') { printBill(b); return showBill(b, fresh); }
+    <div class="row wrap"><button class="btn ghost grow" data-close="print">Print</button><button class="btn ghost grow" data-close="pdf">PDF</button>${wa}</div>
+    ${isAdmin() ? `<div class="row" style="margin-top:8px">${!b.voided ? '<button class="btn ghost grow" data-close="void" style="color:var(--red)">Cancel bill</button>' : ''}${S.config.version >= '1.4' ? '<button class="btn bad grow" data-close="del">Delete bill</button>' : ''}</div>` : ''}
+    <div class="row" style="margin-top:8px"><button class="btn ok grow" data-close="done">${fresh ? 'New bill' : 'Close'}</button></div>`);
+  if (act === 'print') { await printBill(b); return showBill(b, fresh); }
+  if (act === 'pdf') { try { await sendBillPdf(b, ''); } catch (e) { fail(e); } return showBill(b, fresh); }
   if (act === 'void') return voidFlow(b);
+  if (act === 'del') return deleteFlow(b);
   if (act === 'wa') {
-    const v = await modal(`<h2 style="margin-top:0">Send bill on WhatsApp</h2><label>Customer WhatsApp number</label><input id="wp" inputmode="tel" placeholder="10-digit mobile"><div id="we"></div><div class="row" style="margin-top:12px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn ok grow" id="ok">Open WhatsApp</button></div>`, {
+    let ph = b.phone;
+    if (!ph) ph = await modal(`<h2 style="margin-top:0">Send PDF bill on WhatsApp</h2><label>Customer WhatsApp number</label><input id="wp" inputmode="tel" placeholder="10-digit mobile"><div id="we"></div><div class="row" style="margin-top:12px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn ok grow" id="ok">Send PDF</button></div>`, {
       onMount: (el, close) => $('#ok', el).addEventListener('click', () => { const p = normPhone($('#wp', el).value); if (!p) return $('#we', el).innerHTML = '<div class="err">Enter a 10-digit mobile number.</div>'; close(p); })
     });
-    if (v) { b.phone = v; window.open(waLink(b), '_blank'); }
+    if (ph) { b.phone = ph; try { b._wa = await sendBillPdf(b, ph); } catch (e) { fail(e); } }
     return showBill(b, fresh);
   }
 }
 async function voidFlow(b) {
-  const r = await modal(`<h2 style="margin-top:0">Void ${esc(b.billNo)}</h2><p class="mute">Nothing is deleted. Reversing lines are added and your name and reason are recorded.</p><label>Reason</label><input id="vr" placeholder="e.g. wrong item scanned"><div id="ve"></div><div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn bad grow" id="vo">Void bill</button></div>`, {
+  const r = await modal(`<h2 style="margin-top:0">Cancel ${esc(b.billNo)}</h2><p class="mute">The bill stays on record marked CANCELLED, and money and stock are reversed. To remove a test bill completely, use <b>Delete bill</b> instead.</p><label>Reason</label><input id="vr" placeholder="e.g. wrong item scanned"><div id="ve"></div><div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn bad grow" id="vo">Cancel bill</button></div>`, {
     onMount: (el, close) => $('#vo', el).addEventListener('click', async e => {
       const reason = $('#vr', el).value.trim(); if (reason.length < 4) return $('#ve', el).innerHTML = '<div class="err">Write the reason.</div>';
       e.target.disabled = true;
       try { await call('bill_void', { billNo: b.billNo, reason }); close('ok'); } catch (err) { $('#ve', el).innerHTML = `<div class="err">${esc(err.message)}</div>`; e.target.disabled = false; }
     })
   });
-  if (r === 'ok') { toast('Bill voided.', 'ok'); refreshStock(); if (S.tab === 'bills') screenBills(); }
+  if (r === 'ok') { toast('Bill cancelled.', 'ok'); refreshStock(); if (S.tab === 'bills') screenBills(); }
+}
+
+async function deleteFlow(b) {
+  const r = await modal(`<h2 style="margin-top:0">Delete ${esc(b.billNo)}?</h2><p>This removes the bill <b>completely</b> from the records (use it for test or wrong bills). Stock goes back. The delete itself is written in the Audit log with your name.</p>
+    <label>Reason</label><input id="dr" placeholder="e.g. test bill"><label>Type the bill number to confirm</label><input id="dc" placeholder="${esc(b.billNo)}" autocapitalize="characters"><div id="de"></div>
+    <div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Keep it</button><button class="btn bad grow" id="dg">Delete for ever</button></div>`, {
+    onMount: (el, close) => $('#dg', el).addEventListener('click', async e => {
+      const reason = $('#dr', el).value.trim(), conf = $('#dc', el).value.trim().toUpperCase();
+      if (reason.length < 3) return $('#de', el).innerHTML = '<div class="err">Write the reason.</div>';
+      if (conf !== b.billNo) return $('#de', el).innerHTML = '<div class="err">Type the bill number exactly.</div>';
+      e.target.disabled = true;
+      try { await call('bill_delete', { billNo: b.billNo, reason, confirm: conf }); close('ok'); } catch (err) { $('#de', el).innerHTML = `<div class="err">${esc(err.message)}</div>`; e.target.disabled = false; }
+    })
+  });
+  if (r === 'ok') { toast('Bill deleted.', 'ok'); refreshStock(); if (S.tab === 'bills') screenBills(); }
 }
 
 /* ------------------------------ camera ------------------------------ */
@@ -782,13 +906,15 @@ async function editItemModal(p) {
 }
 
 /* ------------------------------ BILLS ------------------------------ */
+let billsDate = '';
 async function screenBills() {
-  $('#view').innerHTML = `<div class="row"><input id="bq" placeholder="Find bill e.g. MN261218-004" autocapitalize="characters" autocomplete="off"><button class="btn pri" id="bf">Find</button></div><h2>Today's bills</h2><div id="bl" class="card"><div class="empty">Loading...</div></div>`;
+  $('#view').innerHTML = `<div class="row"><input id="bq" placeholder="Find bill e.g. MN261218-004" autocapitalize="characters" autocomplete="off"><button class="btn pri" id="bf">Find</button></div>${isAdmin() ? `<div class="row" style="margin-top:10px;align-items:center"><b class="grow">Bills on</b><input type="date" id="bd" value="${esc(billsDate || todayStr())}" max="${todayStr()}" style="max-width:180px"></div>` : `<h2>Today's bills</h2>`}<div id="bl" class="card" style="margin-top:10px"><div class="empty">Loading...</div></div>`;
+  $('#bd')?.addEventListener('change', e => { billsDate = e.target.value; screenBills(); });
   const find = async () => { const v = $('#bq').value.trim().toUpperCase(); if (!v) return; try { showBill(await call('bill_get', { billNo: v }), false); } catch (e) { fail(e); } };
   $('#bf').addEventListener('click', find); $('#bq').addEventListener('keydown', e => e.key === 'Enter' && find());
   try {
-    const list = await call('bills_today', {}); if (S.tab !== 'bills') return;
-    $('#bl').innerHTML = list.length ? `<div class="list">${list.map((b, i) => `<div class="it" data-i="${i}"><div class="grow"><div class="nm">${esc(b.billNo)} ${b.voided ? '<span class="pill void">VOID</span>' : ''} ${b.type !== 'Sale' ? `<span class="pill">${esc(b.type)}</span>` : ''}</div><div class="cd">${esc(b.mode)}${b.customer ? ' · ' + esc(b.customer) : ''}${b.by ? ' · ' + esc(b.by) : ''} · ${b.lines.length} item${b.lines.length > 1 ? 's' : ''}</div></div><b class="mono" style="${b.voided ? 'text-decoration:line-through' : ''}">${money(b.total)}</b></div>`).join('')}</div>` : '<div class="empty">No bills yet today.</div>';
+    const list = await call('bills_today', isAdmin() && billsDate ? { date: billsDate } : {}); if (S.tab !== 'bills') return;
+    $('#bl').innerHTML = list.length ? `<div class="list">${list.map((b, i) => `<div class="it" data-i="${i}"><div class="grow"><div class="nm">${esc(b.billNo)} ${b.voided ? '<span class="pill void">CANCELLED</span>' : ''} ${b.type !== 'Sale' ? `<span class="pill">${esc(b.type)}</span>` : ''}</div><div class="cd">${esc(b.mode)}${b.customer ? ' · ' + esc(b.customer) : ''}${b.by ? ' · ' + esc(b.by) : ''} · ${b.lines.length} item${b.lines.length > 1 ? 's' : ''}</div></div><b class="mono" style="${b.voided ? 'text-decoration:line-through' : ''}">${money(b.total)}</b></div>`).join('')}</div>` : `<div class="empty">No bills ${billsDate && billsDate !== todayStr() ? 'on this date' : 'yet today'}.</div>`;
     $$('#bl .it').forEach(el => el.addEventListener('click', async () => { try { showBill(await call('bill_get', { billNo: list[+el.dataset.i].billNo }), false); } catch (e) { fail(e); } }));
   } catch (e) { $('#bl').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
@@ -1060,13 +1186,14 @@ async function adminRules() {
   const box = $('#ab'); box.innerHTML = '<div class="empty">Loading...</div>';
   try {
     const t = await call('settings_get');
-    box.innerHTML = `${v11() ? `<div class="card"><h2 style="margin-top:0">Payment QR (UPI)</h2><p class="mute small">The bill screen shows a QR with the exact amount when GPay / UPI is chosen. Use the shop's UPI ID (from GPay / PhonePe / bank app), like <b>metronexora@okaxis</b>.</p>
+    box.innerHTML = `${isOwner() && S.config.version >= '1.4' ? `<div class="card" style="border:1.5px solid var(--red)"><h2 style="margin-top:0">Start fresh (clear test data)</h2><p class="mute small">Deletes <b>all bills, payments, cash in/out and the day book</b>, and restarts bill numbers. Products, stock opening, users and the Audit log stay. A full backup copy of the workbook is saved to Drive first. Use this once, before the shop goes live.</p><label>Type <b>DELETE ALL</b> to confirm</label><div class="row"><input id="rz" autocapitalize="characters"><button class="btn bad" id="rzb">Clear test data</button></div></div>` : ''}${v11() ? `<div class="card"><h2 style="margin-top:0">Payment QR (UPI)</h2><p class="mute small">The bill screen shows a QR with the exact amount when GPay / UPI is chosen. Use the shop's UPI ID (from GPay / PhonePe / bank app), like <b>metronexora@okaxis</b>.</p>
       <label>Shop UPI ID</label><input id="ui" value="${esc(t.upiId || '')}" placeholder="name@bank" autocapitalize="none"><label>Name shown on the payment</label><input id="un2" value="${esc(t.upiName || S.config.shop || '')}" maxlength="40">
       <div class="row" style="margin-top:12px"><button class="btn pri grow" id="usv">Save UPI</button><button class="btn ghost grow" id="utest">Test QR ₹1</button></div></div>` : ''}
     <div class="card"><h2 style="margin-top:0">Backup</h2><p class="mute small">A full copy of the workbook is saved to Drive every night at 2 am (last ${t.backupsKeep} kept). Press to make one right now.</p><button class="btn ok block" id="bk">Back up now</button></div>
     <div class="card"><h2 style="margin-top:0">Billing rules</h2><label>Most discount staff can give (%) - also applies to combos and round-off</label><input id="md" inputmode="numeric" value="${t.maxDisc}"><label>Ask to confirm when a bill is above (₹)</label><input id="bb" inputmode="numeric" value="${t.bigBill}"><button class="btn pri block" id="sv" style="margin-top:12px">Save rules</button></div>`;
     const bk = $('#bk'); bk.addEventListener('click', busyBtn(bk, async () => { try { const r = await call('backup_now'); toast('Saved: ' + r.name, 'ok'); } catch (e) { fail(e); } }));
     const sv = $('#sv'); sv.addEventListener('click', busyBtn(sv, async () => { try { await call('settings_set', { maxDisc: $('#md').value, bigBill: $('#bb').value }); S.config.maxDisc = Number($('#md').value); toast('Rules saved.', 'ok'); } catch (e) { fail(e); } }));
+    const rzb = $('#rzb'); rzb?.addEventListener('click', busyBtn(rzb, async () => { const v = $('#rz').value.trim().toUpperCase(); if (v !== 'DELETE ALL') return toast('Type DELETE ALL to confirm.', 'bad'); if (!await askYes('Clear all test data?', 'All bills, payments, cash in/out and the day book will be removed. A backup copy is saved to Drive first. This cannot be undone from the app.', 'Yes, clear everything')) return; try { const r = await call('test_reset', { confirm: v }); S.day = null; toast(`Cleared ${r.cleared} bill lines. Backup: ${r.backup}`, 'ok'); refreshStock(); adminRules(); } catch (e) { fail(e); } }));
     const usv = $('#usv'); usv?.addEventListener('click', busyBtn(usv, async () => { try { const r = await call('settings_set', { upiId: $('#ui').value.trim(), upiName: $('#un2').value.trim() }); S.config.upiId = r.upiId; S.config.upiName = r.upiName || S.config.shop; store.set('mn.sess', { token, user: S.user, config: S.config }); toast('UPI saved. The QR now shows on the bill screen.', 'ok'); } catch (e) { fail(e); } }));
     $('#utest')?.addEventListener('click', () => { if (!S.config.upiId) return toast('Save the UPI ID first.', 'bad'); qrModal(100); });
   } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
