@@ -1342,10 +1342,31 @@ if ('serviceWorker' in navigator && !DEMO && location.protocol === 'https:') {
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtl && !reloaded) { reloaded = true; location.reload(); } });   // the bill in progress is saved on the phone
 }
-const APP_VER = '1.5';
+const APP_VER = '1.5.1';
+/* Update check: version.json on the website names the newest version. Checked when the app opens,
+ * every time it comes back to the front, and every 5 minutes. A newer one reloads the app at once
+ * (the bill in progress is kept on the phone), so nobody has to log out or reinstall. */
+async function checkVersion(fromTimer) {
+  if (DEMO || !navigator.onLine) return;
+  try {
+    const j = await (await fetch('version.json', { cache: 'no-store' })).json();
+    if (!j.v || j.v === APP_VER) return;
+    if (fromTimer && ($('#modalRoot').children.length || S.cart.lines.length)) return;   // never in the middle of a bill
+    if (Date.now() - Number(store.get('mn.updTry', 0)) < 120000) return;                // no reload loops
+    store.set('mn.updTry', Date.now());
+    toast('New version ' + j.v + ' found. Updating...', 'ok');
+    try { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); } catch { }
+    setTimeout(() => location.reload(), 1200);
+  } catch { /* offline or blocked: try again later */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
+addEventListener('focus', () => checkVersion());
+setInterval(() => { if (document.visibilityState === 'visible') checkVersion(true); }, 300000);
+setTimeout(() => checkVersion(), 1500);
+const WHATS_NEW = ['Billing in 2 steps: add items first, then tap <b>Payment ›</b>. The item list is never hidden.', 'Opens much faster.', 'Product codes are given automatically. Scan a box barcode in Items to add or edit a product.', 'Admin › Products: download the product list to Excel, add rows, upload.', 'Owner › Stock: items with no price and items to order, with email.', 'The app now updates itself when you open it.'];
 (async () => {
   const sess = store.get('mn.sess', null), seen = store.get('mn.appver', '');
-  if (seen && seen !== APP_VER) setTimeout(() => toast('App updated to version ' + APP_VER + '.', 'ok'), 800);
+  if ((seen || sess) && seen !== APP_VER) setTimeout(() => modal(`<h2 style="margin-top:0">✨ App updated to ${APP_VER}</h2><ul style="padding-left:18px;line-height:1.5">${WHATS_NEW.map(x => `<li>${x}</li>`).join('')}</ul><div class="row" style="margin-top:12px"><button class="btn pri grow" data-close="null">OK</button></div>`), 600);
   store.set('mn.appver', APP_VER);
   if (sess && sess.token && !DEMO) {
     token = sess.token;
