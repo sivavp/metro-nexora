@@ -46,7 +46,8 @@ function newCart() { return { cid: uid(), type: 'Sale', mode: '', split: false, 
 const saveCart = () => store.set('mn.cart', S.cart);
 const prodMap = () => { if (!S._pm || S._pmv !== S.cat?.ver) { S._pm = {}; (S.cat?.products || []).forEach(p => S._pm[p.c.toUpperCase()] = p); S._pmv = S.cat?.ver; } return S._pm; };
 const stockOf = c => S.stock.s?.[c];
-const isAdmin = () => S.user?.role === 'admin';
+const isAdmin = () => S.user?.role === 'admin' || S.user?.role === 'owner';
+const isOwner = () => S.user?.role === 'owner';
 const canBill = () => S.user && S.user.role !== 'viewer';
 
 /* ------------------------------ UI helpers ------------------------------ */
@@ -100,7 +101,7 @@ function showLogin(msg) {
       <button class="btn pri block" style="margin-top:14px">Sign in</button>
     </form>
     <p style="text-align:center;margin:12px 0 0"><button class="btn link" id="forgot" type="button">Forgot PIN?</button></p>
-    ${isInstalled() ? '' : '<p style="text-align:center;margin:4px 0 0"><button class="btn link" id="inst" type="button">📲 Install as phone app</button></p>'}
+    ${isInstalled() ? '' : /Android/i.test(navigator.userAgent) ? '<p style="text-align:center;margin:4px 0 0"><a class="btn link" href="../download/">📲 Get the Android app</a></p>' : '<p style="text-align:center;margin:4px 0 0"><button class="btn link" id="inst" type="button">📲 Install as phone app</button></p>'}
     ${DEMO ? `<div class="note" style="margin-top:14px"><b>Demo mode</b> (fake data, nothing is saved).<br>admin / demo-admin<br>staff / demo-staff<br>viewer / demo-view</div>` : ''}
     <p class="mute small" style="text-align:center;margin-top:14px">Every sign-in and every change is recorded with your name.</p></div>`;
   const f = $('#lf');
@@ -161,7 +162,7 @@ function forgotPin(name) {
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
 window.addEventListener('appinstalled', () => { installEvt = null; toast('Installed. Open "MN Shop" from your home screen.', 'ok'); });
-function isInstalled() { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; }
+function isInstalled() { return /MNShopApp/.test(navigator.userAgent) || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; }
 async function installApp() {
   if (installEvt) { installEvt.prompt(); const r = await installEvt.userChoice; installEvt = null; if (r.outcome !== 'accepted') toast('Not installed. You can do it later from the menu.'); return; }
   const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1), inApp = /FBAN|FBAV|Instagram|WhatsApp|Line\//.test(ua);
@@ -177,6 +178,7 @@ async function start(d) {
   $('#top').hidden = false; $('#tabs').hidden = false; $('#userBtn').textContent = S.user.name.split(' ')[0] + ' · ' + S.user.role;
   S.tab = S.user.role === 'viewer' ? 'home' : 'bill';
   buildTabs(); go(S.tab); refreshCatalogue(); refreshStock();
+  if (S.user.role !== 'viewer' && S.config.version >= '1.3') call('day_status').then(d => { S.day = d.day; if (S.tab === 'bill') dayBanner(); }).catch(() => { });
 }
 
 /* ------------------------------ tabs ------------------------------ */
@@ -185,21 +187,25 @@ const ICON = {
   items: '<path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/>',
   bills: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
   home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>',
-  admin: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>'
+  admin: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>',
+  day: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
+  owner: '<path d="M3 20h18"/><path d="M6 16v-5M11 16V7M16 16v-8M21 16V4"/>'
 };
 function buildTabs() {
   const r = S.user.role, t = [];
   if (r !== 'viewer') t.push(['bill', 'Bill']);
   t.push(['items', 'Items'], ['bills', 'Bills']);
-  t.push(['home', r === 'staff' ? 'Today' : 'Home']);
-  if (r === 'admin') t.push(['admin', 'Admin']);
+  if (r === 'owner') t.push(['owner', 'Owner']);
+  if (r === 'viewer') t.push(['home', 'Stock']); else t.push(['day', 'Day']);
+  if (r === 'admin' || r === 'owner') t.push(['admin', 'Admin']);
   $('#tabs').innerHTML = t.map(([k, n]) => `<button data-t="${k}" class="${k === S.tab ? 'on' : ''}"><svg viewBox="0 0 24 24">${ICON[k]}</svg>${n}</button>`).join('');
   $$('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.t)));
 }
 function go(t) {
   stopCamera(); S.tab = t;
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
-  ({ bill: screenBill, items: screenItems, bills: screenBills, home: screenHome, admin: screenAdmin }[t])();
+  ({ bill: screenBill, items: screenItems, bills: screenBills, home: screenHome, admin: screenAdmin, day: screenDay, owner: screenOwner }[t])();
+  if (t === 'bill') dayBanner();
   $('#view').scrollTop = 0;
 }
 
@@ -792,12 +798,10 @@ async function screenHome() {
   $('#view').innerHTML = '<div class="empty">Loading...</div>';
   try {
     if (S.user.role === 'staff') {
-      const t = await call('my_today'); if (S.tab !== 'home') return;
-      $('#view').innerHTML = `<h1>My sales today</h1><div class="kpis"><div class="kpi k1"><small>Sales</small><b>${money(t.sales)}</b></div><div class="kpi k2"><small>Bills</small><b>${t.bills}</b></div><div class="kpi k3"><small>Cash in hand</small><b>${money(t.cash)}</b></div><div class="kpi k4"><small>UPI / other</small><b>${money(t.upi + t.other)}</b></div></div>
-      ${t.returns ? `<div class="note">Returns today: ${money(t.returns)}</div>` : ''}<p class="mute small">Hand over the cash shown above at the end of the day. Voids are done by the admin.</p>${pinCard()}`;
-      return wirePin();
+      return go('day');
     }
     const h = await call('home'); if (S.tab !== 'home') return;
+    if (h.money === false) { $('#view').innerHTML = stockHtml(h) + pinCard(); return wirePin(); }
     const k = h.kpi, max = Math.max(1, ...h.days.map(d => d.sales));
     $('#view').innerHTML = `<h1>Home</h1><div class="mute small" style="margin:-8px 0 10px">As at ${esc(String(h.asOf).slice(0, 16))}. Voided bills are not counted.</div>
     <div class="kpis"><div class="kpi k1"><small>Sales today</small><b>${money(k.today)}</b></div><div class="kpi k2"><small>This month</small><b>${money(k.month)}</b></div><div class="kpi k3"><small>Bills today</small><b>${k.billsToday}</b></div><div class="kpi k4"><small>Cash sales today</small><b>${money(k.cashToday)}</b></div>
@@ -816,6 +820,99 @@ async function changePin() {
   await modal(`<h2 style="margin-top:0">Change my PIN</h2><label>Old PIN</label><input id="o" type="password" autocomplete="current-password"><label>New PIN (6 or more characters)</label><input id="n" type="password" autocomplete="new-password"><div id="pe"></div><div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn pri grow" id="ok">Change</button></div>`, {
     onMount: (el, close) => $('#ok', el).addEventListener('click', async () => { try { await call('pin_change', { old: $('#o', el).value, neu: $('#n', el).value }); toast('PIN changed.', 'ok'); close(1); } catch (e) { $('#pe', el).innerHTML = `<div class="err">${esc(e.message)}</div>`; } })
   });
+}
+
+/* ------------------------------ DAY (open, cash in/out, close) ------------------------------ */
+function stockHtml(h) {
+  return `<h2>Need to order (${h.lowCount})</h2><div class="card">${h.low.length ? h.low.map(l => `<div class="row" style="justify-content:space-between;padding:5px 0"><span class="grow">${esc(l.name.slice(0, 60))}<div class="mute small">${esc(l.code)}</div></span><span class="pill ${l.status === 'Out' ? 'out' : 'low'}">${l.stock} left</span></div>`).join('') : '<div class="empty">Stock looks fine.</div>'}</div>
+  ${h.top?.length ? `<h2>Best sellers this month</h2><div class="card">${h.top.map(t => `<div class="row" style="justify-content:space-between;padding:5px 0"><span class="grow">${esc(t.name)}<div class="mute small">${esc(t.code)}</div></span><b>${t.qty} sold</b></div>`).join('')}</div>` : ''}`;
+}
+function dayBanner() {
+  const v = $('#view'); if (!v || !S.day || S.day.opened || S.day.status !== 'Open' || $('#dayBan')) return;
+  v.insertAdjacentHTML('afterbegin', `<div class="note" id="dayBan" style="display:flex;gap:10px;align-items:center;justify-content:space-between"><span>☀️ <b>Start the day:</b> count the cash in the drawer.</span><button class="btn pri sm" id="dayGo">Open day</button></div>`);
+  $('#dayGo').onclick = () => go('day');
+}
+async function screenDay() {
+  $('#view').innerHTML = '<div class="empty">Loading...</div>';
+  if (!(S.config.version >= '1.3')) { $('#view').innerHTML = '<div class="note">Update the server to version 1.3 for the day book.</div>'; return; }
+  try {
+    const [d, me, h] = await Promise.all([call('day_status'), call('my_today').catch(() => null), isAdmin() ? call('home').catch(() => null) : null]);
+    if (S.tab !== 'day') return;
+    S.day = d.day; const day = d.day || {}, open = day.status === 'Open';
+    const when = (by, at) => by ? `${esc(by)} at ${esc(String(at).slice(11, 16))}` : '';
+    $('#view').innerHTML = `<h1>Today · ${esc(day.date || '')}</h1>
+    <div class="card"><div class="row" style="justify-content:space-between"><b>Day</b><span class="pill ${open ? 'ok' : 'deal'}">${esc(open ? 'Open' : day.status || '-')}</span></div>
+      <div class="mute small" style="margin-top:4px">${day.opened ? 'Opening cash counted by ' + when(day.openedBy, day.openedAt) : open ? 'Opening cash not counted yet.' : ''}${!open && day.closedBy ? '<br>Closed by ' + when(day.closedBy, day.closedAt) : ''}</div>
+      ${me ? `<div class="mute small" style="margin-top:4px">Your bills today: <b>${me.bills}</b></div>` : ''}</div>
+    ${open && (!day.opened || isAdmin()) ? `<h2>${day.opened ? 'Correct the opening count' : '1. Open the day'}</h2><div class="card"><label>Count all the cash in the drawer now (₹)</label><div class="row"><input id="oc" inputmode="decimal" placeholder="e.g. 1500"><button class="btn pri" id="ob">${day.opened ? 'Save' : 'Open day'}</button></div><div class="mute small">Count notes and coins carefully. This starts today's cash book.</div></div>` : ''}
+    ${open ? `<h2>${day.opened ? '' : '2. '}Cash in / out during the day</h2><div class="card">
+      <div class="seg" id="mk"><button data-k="out" class="on">Cash taken out</button><button data-k="in">Cash added</button></div>
+      <div class="row" style="margin-top:8px"><input id="ma" inputmode="decimal" placeholder="₹ amount" style="max-width:120px"><input id="mr" placeholder="What for? e.g. tea, courier, change"></div>
+      <button class="btn ghost block" id="mb" style="margin-top:8px">Save</button>
+      ${d.moves.length ? `<div class="list" style="margin-top:10px">${d.moves.map(m => `<div class="row" style="justify-content:space-between;padding:4px 0"><span class="grow">${esc(m.reason)}<div class="mute small">${esc(m.time)} · ${esc(m.by)}</div></span><b class="mono ${m.kind === 'Out' ? 'warn' : ''}">${m.kind === 'Out' ? '−' : '+'}${money(m.amt)}</b></div>`).join('')}</div>` : '<div class="mute small" style="margin-top:6px">Nothing yet. Record every rupee that leaves or enters the drawer, so the day closes right.</div>'}</div>` : ''}
+    ${open || isAdmin() ? `<h2>${open ? (day.opened ? '' : '3. ') + 'Close the day' : 'Correct the closing count'}</h2><div class="card"><label>At closing time, count all the cash in the drawer (₹)</label><div class="row"><input id="cc" inputmode="decimal" placeholder="Counted cash"><button class="btn ok" id="cb">${open ? 'Close day' : 'Save'}</button></div>
+      <input id="cn" placeholder="Note (optional)" style="margin-top:8px"><div class="mute small" style="margin-top:6px">Just type what you count. The app works out the rest and sends the day report to the owner.</div></div>` : '<div class="note">Day closed. Thank you! 🙏</div>'}
+    ${h && h.low ? stockHtml(h) : ''}${pinCard()}`;
+    wirePin();
+    let kind = 'out';
+    $$('#mk button').forEach(b => b.onclick = () => { kind = b.dataset.k; $$('#mk button').forEach(x => x.classList.toggle('on', x === b)); });
+    const run = (btn, fn) => btn && (btn.onclick = busyBtn(btn, async () => { try { await fn(); screenDay(); } catch (e) { fail(e); } }));
+    run($('#ob'), async () => { await call('day_open', { cash: $('#oc').value }); toast('Day opened. Have a good day!', 'ok'); });
+    run($('#mb'), async () => { await call('cash_move', { kind, amt: $('#ma').value, reason: $('#mr').value }); toast('Saved.', 'ok'); });
+    run($('#cb'), async () => { const v = $('#cc').value.trim(); if (!v) throw new Error('Type the cash you counted.'); if (!await askYes('Close the day?', `Counted cash: <b>${money(v)}</b>. ${open ? 'After closing, only the admin can correct it.' : ''}`, open ? 'Close day' : 'Save')) return; await call('day_close', { cash: v, note: $('#cn').value }); toast('Day closed. Report sent to the owner.', 'ok'); });
+  } catch (e) { $('#view').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+
+/* ------------------------------ OWNER (money reports) ------------------------------ */
+let ownerDate = '', ownerView = 'day';
+const todayStr = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+const shiftDate = (d, n) => new Date(new Date(d + 'T12:00:00Z').getTime() + n * 864e5).toISOString().slice(0, 10);
+const diffHtml = v => v == null ? '<span class="mute">not counted</span>' : Math.abs(v) < 0.5 ? '<b class="ok-t">✓ matches</b>' : v < 0 ? `<b class="bad-t">${money(-v)} short</b>` : `<b class="warn">${money(v)} extra</b>`;
+async function screenOwner() {
+  ownerDate = ownerDate || todayStr();
+  $('#view').innerHTML = `<div class="seg" id="ov"><button data-v="day" class="${ownerView === 'day' ? 'on' : ''}">Day</button><button data-v="month" class="${ownerView === 'month' ? 'on' : ''}">Month</button></div><div id="ob" style="margin-top:10px"><div class="empty">Loading...</div></div>`;
+  $$('#ov button').forEach(b => b.onclick = () => { ownerView = b.dataset.v; screenOwner(); });
+  try { ownerView === 'day' ? await ownerDayView() : await ownerMonthView(); } catch (e) { $('#ob').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+const modeIcon = m => /cash/i.test(m) ? '💵' : /upi|gpay|phonepe|paytm/i.test(m) ? '📱' : /card/i.test(m) ? '💳' : /credit/i.test(m) ? '📒' : '•';
+async function ownerDayView() {
+  const d = await call('owner_day', { date: ownerDate }); if (S.tab !== 'owner' || ownerView !== 'day') return;
+  const t = d.totals, b = d.book;
+  $('#ob').innerHTML = `<div class="row" style="align-items:center"><button class="btn ghost sm" id="dp">‹</button><input type="date" id="dd" value="${esc(d.date)}" max="${todayStr()}" class="grow"><button class="btn ghost sm" id="dn" ${d.date >= todayStr() ? 'disabled' : ''}>›</button></div>
+  <div class="kpis" style="margin-top:10px"><div class="kpi k1"><small>Net sales</small><b>${money(t.net)}</b></div><div class="kpi k2"><small>Bills</small><b>${t.bills}</b></div><div class="kpi k3"><small>GST included</small><b>${money(t.gst)}</b></div><div class="kpi k4"><small>Returns</small><b>${money(t.returns)}</b></div></div>
+  ${t.voids ? `<div class="note">${t.voids} bill${t.voids > 1 ? 's' : ''} voided (not counted): ${d.voidList.map(esc).join(', ')}</div>` : ''}
+  <h2>By payment</h2><div class="card">${d.modes.length ? d.modes.map(m => `<div class="row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span>${modeIcon(m.mode)} ${esc(m.mode)}${m.refunds ? `<div class="mute small">sales ${money(m.sales)} · refunds ${money(m.refunds)}</div>` : ''}</span><b class="mono">${money(m.net)}</b></div>`).join('') + `<div class="row" style="justify-content:space-between;padding:6px 0"><b>Total</b><b class="mono">${money(t.net)}</b></div>` : '<div class="empty">No sales.</div>'}</div>
+  <h2>Cash drawer</h2><div class="card">${b ? `<table class="small">
+    <tr><td>Opening cash${b.openCount != null && Math.abs(b.openDiff) >= 0.5 ? ` <span class="mute">(carried ${money(b.carried)}, counted ${diffHtml(b.openDiff)})</span>` : b.openCount == null ? ' <span class="mute">(carried, not counted)</span>' : ''}</td><td class="right mono">${money(b.openCount ?? b.carried)}</td></tr>
+    <tr><td>+ Cash sales</td><td class="right mono">${money(d.cashSales)}</td></tr>${d.cashRefunds ? `<tr><td>− Cash refunds</td><td class="right mono">${money(d.cashRefunds)}</td></tr>` : ''}
+    <tr><td>+ Cash added</td><td class="right mono">${money(d.cashIn)}</td></tr><tr><td>− Cash taken out</td><td class="right mono">${money(d.cashOut)}</td></tr>
+    <tr><th>Should be in the drawer</th><th class="right mono">${money(b.expected)}</th></tr><tr><td>Counted at closing</td><td class="right mono">${b.counted != null ? money(b.counted) : '-'}</td></tr>
+    <tr><td>Difference</td><td class="right">${diffHtml(b.diff)}</td></tr></table>
+    <div class="mute small" style="margin-top:6px">${esc(b.status)}${b.openedBy ? ' · opened by ' + esc(b.openedBy) + ' ' + esc(String(b.openedAt).slice(11, 16)) : ''}${b.closedBy ? ' · closed by ' + esc(b.closedBy) + ' ' + esc(String(b.closedAt).slice(11, 16)) : ''}${b.note ? ' · ' + esc(b.note) : ''}</div>` : '<div class="empty">No day book for this date.</div>'}
+    ${d.moves.length ? `<div style="margin-top:10px"><b class="small">Cash in / out</b>${d.moves.map(m => `<div class="row small" style="justify-content:space-between;padding:3px 0"><span>${esc(m.reason)} <span class="mute">· ${esc(m.by)} ${esc(m.time.slice(11, 16))}</span></span><span class="mono">${/out/i.test(m.kind) ? '−' : '+'}${money(m.amt)}</span></div>`).join('')}</div>` : ''}</div>
+  <h2>GST</h2><div class="card">${d.gst.length ? `<table class="small"><tr><th>Rate</th><th class="right">Taxable</th><th class="right">GST</th><th class="right">Total</th></tr>${d.gst.map(g => `<tr><td>${g.rate}%</td><td class="right mono">${money(g.taxable)}</td><td class="right mono">${money(g.gst)}</td><td class="right mono">${money(g.total)}</td></tr>`).join('')}<tr><th>All</th><th class="right mono">${money(t.taxable)}</th><th class="right mono">${money(t.gst)}</th><th class="right mono">${money(t.net)}</th></tr></table><div class="mute small" style="margin-top:4px">Prices include GST. CGST and SGST are half each.</div>` : '<div class="empty">No sales.</div>'}</div>
+  ${d.staff.length ? `<h2>By staff</h2><div class="card">${d.staff.map(x => `<div class="row" style="justify-content:space-between;padding:4px 0"><span>${esc(x.user)} <span class="mute small">· ${x.bills} bills</span></span><b class="mono">${money(x.net)}</b></div>`).join('')}</div>` : ''}
+  ${d.top.length ? `<h2>Top items</h2><div class="card">${d.top.map(x => `<div class="row small" style="justify-content:space-between;padding:3px 0"><span class="grow">${esc(x.name.slice(0, 50))} <span class="mute">× ${x.qty}</span></span><span class="mono">${money(x.amt)}</span></div>`).join('')}</div>` : ''}
+  <div class="mute small" style="margin:10px 0">Updated ${esc(String(d.asOf).slice(11, 16))}. Voided bills are left out.</div>`;
+  $('#dd').onchange = e => { if (e.target.value) { ownerDate = e.target.value; screenOwner(); } };
+  $('#dp').onclick = () => { ownerDate = shiftDate(ownerDate, -1); screenOwner(); };
+  $('#dn').onclick = () => { ownerDate = shiftDate(ownerDate, 1); screenOwner(); };
+}
+let ownerMonth = '';
+async function ownerMonthView() {
+  ownerMonth = ownerMonth || todayStr().slice(0, 7);
+  const last = new Date(Date.UTC(+ownerMonth.slice(0, 4), +ownerMonth.slice(5, 7), 0)).toISOString().slice(0, 10);
+  const to = last > todayStr() ? todayStr() : last, from = ownerMonth + '-01';
+  const r = await call('owner_range', { from, to }); if (S.tab !== 'owner' || ownerView !== 'month') return;
+  const t = r.totals;
+  $('#ob').innerHTML = `<div class="row"><input type="month" id="mm" value="${esc(ownerMonth)}" max="${todayStr().slice(0, 7)}" class="grow"><button class="btn ghost" id="me">✉️ Email report</button></div>
+  <div class="kpis" style="margin-top:10px"><div class="kpi k1"><small>Net sales</small><b>${money(t.net)}</b></div><div class="kpi k2"><small>Bills</small><b>${t.bills}</b></div><div class="kpi k3"><small>GST included</small><b>${money(t.gst)}</b></div><div class="kpi k4"><small>Cash short / extra</small><b>${Math.abs(t.diff) < 0.5 ? '₹0' : (t.diff < 0 ? '−' : '+') + money(Math.abs(t.diff))}</b></div></div>
+  <h2>By payment</h2><div class="card">${r.modes.map(m => `<div class="row" style="justify-content:space-between;padding:5px 0"><span>${modeIcon(m.mode)} ${esc(m.mode)}</span><b class="mono">${money(m.net)}</b></div>`).join('') || '<div class="empty">No sales.</div>'}</div>
+  <h2>GST for the month</h2><div class="card">${r.gst.length ? `<table class="small"><tr><th>Rate</th><th class="right">Taxable</th><th class="right">CGST</th><th class="right">SGST</th><th class="right">Total</th></tr>${r.gst.map(g => `<tr><td>${g.rate}%</td><td class="right mono">${money(g.taxable)}</td><td class="right mono">${money(g.gst / 2)}</td><td class="right mono">${money(g.gst / 2)}</td><td class="right mono">${money(g.total)}</td></tr>`).join('')}<tr><th>All</th><th class="right mono">${money(t.taxable)}</th><th class="right mono">${money(t.gst / 2)}</th><th class="right mono">${money(t.gst / 2)}</th><th class="right mono">${money(t.net)}</th></tr></table><div class="mute small" style="margin-top:4px">For your GST return. Check with your accountant before filing.</div>` : '<div class="empty">No sales.</div>'}</div>
+  <h2>Day by day</h2><div class="card" style="overflow-x:auto"><table class="small"><tr><th>Date</th><th class="right">Net</th><th class="right">Bills</th><th>Cash drawer</th></tr>${r.days.map(d => `<tr data-d="${esc(d.date)}" style="cursor:pointer"><td>${esc(d.date.slice(5))}</td><td class="right mono">${money(d.net)}</td><td class="right">${d.bills}</td><td>${d.status === 'Auto-closed' ? '<span class="mute">not counted</span>' : diffHtml(d.diff)}</td></tr>`).join('')}</table><div class="mute small" style="margin-top:4px">Tap a day for details.</div></div>`;
+  $('#mm').onchange = e => { if (e.target.value) { ownerMonth = e.target.value; screenOwner(); } };
+  $$('tr[data-d]').forEach(tr => tr.onclick = () => { ownerDate = tr.dataset.d; ownerView = 'day'; screenOwner(); });
+  $('#me').onclick = busyBtn($('#me'), async () => { try { const x = await call('owner_mail', { from, to }); toast('Report sent to ' + x.sent, 'ok'); } catch (e) { fail(e); } });
 }
 
 /* ------------------------------ ADMIN ------------------------------ */
@@ -904,17 +1001,18 @@ async function adminUsers() {
   const box = $('#ab'); box.innerHTML = '<div class="empty">Loading...</div>';
   try {
     const u = await call('users_list');
-    box.innerHTML = `<button class="btn pri block" id="nu">+ Add a person</button><div class="card" style="margin-top:10px"><div class="list">${u.map(x => `<div class="it" data-u="${esc(x.username)}"><div class="grow"><div class="nm">${esc(x.name)} ${x.locked ? '<span class="pill out">locked</span>' : ''}</div><div class="cd">${esc(x.username)} · last in ${esc(x.lastLogin || 'never')}</div></div><span class="pill ${x.active ? 'ok' : 'out'}">${esc(x.role)}${x.active ? '' : ' · off'}</span></div>`).join('')}</div></div>
-    <div class="note"><b>staff</b> = bill and add new items only. <b>viewer</b> = look only. <b>admin</b> = everything. Nobody can delete anything.</div>`;
+    box.innerHTML = `<button class="btn pri block" id="nu">+ Add a person</button><div class="card" style="margin-top:10px"><div class="list">${u.map(x => `<div class="it" data-u="${esc(x.username)}"><div class="grow"><div class="nm">${esc(x.name)} ${x.locked ? '<span class="pill out">locked</span>' : ''}</div><div class="cd">${esc(x.username)} · last in ${esc(x.lastLogin || 'never')}</div></div><span class="pill ${x.owner ? 'deal' : x.active ? 'ok' : 'out'}">${x.owner ? '★ owner' : esc(x.role)}${x.active ? '' : ' · off'}</span></div>`).join('')}</div></div>
+    <div class="note"><b>staff</b> = bill, add new items, open and close the day. <b>viewer</b> = look only. <b>admin</b> = everything except money reports. <b>owner</b> = everything, plus sales, GST, payments and the cash drawer. Nobody can delete anything.</div>`;
     $('#nu').addEventListener('click', userModal); $$('.it', box).forEach(el => el.addEventListener('click', () => userModal(u.find(x => x.username === el.dataset.u))));
   } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 async function userModal(u) {
   const edit = !!u;
+  if (edit && u.owner) return ownerUserModal(u);
   const r = await modal(`<h2 style="margin-top:0">${edit ? esc(u.name) : 'Add a person'}</h2>
     ${edit ? '' : '<label>Username (small letters, no spaces)</label><input id="un" autocapitalize="none" maxlength="20">'}
     <label>Full name</label><input id="nm" value="${esc(u?.name || '')}" maxlength="40"><label>Role</label><select id="rl">${['staff', 'viewer', 'admin'].map(x => `<option ${u?.role === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
-    <label>Email (for 'Forgot PIN' codes; admins also get the day-close report)</label><input id="em" type="email" value="${esc(u?.email || '')}">
+    <label>Email (for 'Forgot PIN' codes${edit ? '' : '. Owner login: the owner\'s email; he sets his own PIN'})</label><input id="em" type="email" value="${esc(u?.email || '')}">
     <label>${edit ? 'Reset PIN (leave empty to keep)' : 'PIN / password (6 or more characters)'}</label><input id="pn" type="text" autocomplete="off">
     ${edit ? `<label style="display:flex;gap:8px;align-items:center"><input id="ac" type="checkbox" style="width:auto;min-height:0" ${u.active ? 'checked' : ''}> Can sign in</label>${u.locked ? '<label style="display:flex;gap:8px;align-items:center"><input id="ul" type="checkbox" style="width:auto;min-height:0"> Unlock (too many wrong tries)</label>' : ''}` : ''}
     <div id="ue"></div><div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn ok grow" id="us">${edit ? 'Save' : 'Create'}</button></div>`, {
@@ -925,6 +1023,16 @@ async function userModal(u) {
         else close(await call('user_create', { username: $('#un', el).value, name: $('#nm', el).value, role: $('#rl', el).value, email: $('#em', el).value, pin: $('#pn', el).value }));
       } catch (err) { $('#ue', el).innerHTML = `<div class="err">${esc(err.message)}</div>`; e.target.disabled = false; }
     })
+  });
+  if (r) { toast('Saved.', 'ok'); adminUsers(); }
+}
+async function ownerUserModal(u) {
+  if (!isOwner()) { await modal(`<h2 style="margin-top:0">${esc(u.name)} · owner</h2><p>This is the owner login. Only the owner can change it. The owner resets his own PIN with <b>Forgot PIN</b> on the sign-in screen.</p><div class="row"><button class="btn pri grow" data-close="null">OK</button></div>`); return; }
+  const r = await modal(`<h2 style="margin-top:0">${esc(u.name)} · owner</h2>
+    <label>Full name</label><input id="nm" value="${esc(u.name)}" maxlength="40"><label>Email (day reports and PIN reset codes)</label><input id="em" type="email" value="${esc(u.email || '')}">
+    <div class="mute small">To change your PIN use <b>Change my PIN</b> in the menu.</div><div id="ue"></div>
+    <div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn ok grow" id="us">Save</button></div>`, {
+    onMount: (el, close) => $('#us', el).addEventListener('click', async e => { e.target.disabled = true; try { close(await call('user_update', { username: u.username, name: $('#nm', el).value, email: $('#em', el).value })); } catch (err) { $('#ue', el).innerHTML = `<div class="err">${esc(err.message)}</div>`; e.target.disabled = false; } })
   });
   if (r) { toast('Saved.', 'ok'); adminUsers(); }
 }

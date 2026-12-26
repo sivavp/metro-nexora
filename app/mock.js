@@ -3,11 +3,12 @@
  * Nothing here touches your real sheet. Stock numbers are made up. */
 (function () {
   const rules = {
-    admin: ['*'],
-    staff: ['me', 'logout', 'pin_change', 'catalogue', 'stock', 'customers', 'customer_add', 'bill_create', 'bills_today', 'bill_get', 'my_today', 'product_add'],
+    owner: ['*'], admin: ['*'],
+    staff: ['me', 'logout', 'pin_change', 'catalogue', 'stock', 'customers', 'customer_add', 'bill_create', 'bills_today', 'bill_get', 'my_today', 'product_add', 'day_status', 'day_open', 'day_close', 'cash_move'],
     viewer: ['me', 'logout', 'pin_change', 'catalogue', 'stock', 'bills_today', 'bill_get', 'home']
   };
   const USERS = [
+    { username: 'owner', name: 'Demo Owner', role: 'owner', owner: true, pin: 'demo-owner', active: true, email: 'owner@example.com' },
     { username: 'admin', name: 'Demo Admin', role: 'admin', pin: 'demo-admin', active: true },
     { username: 'staff', name: 'Demo Staff', role: 'staff', pin: 'demo-staff', active: true },
     { username: 'viewer', name: 'Demo Viewer', role: 'viewer', pin: 'demo-view', active: true }
@@ -84,18 +85,56 @@
     },
     bills_today: (u, p) => state.bills.filter(b => b.date === ymd(now()) && (u.role !== 'staff' || b.by === u.username || p.all)).slice().reverse(),
     bill_get(u, p) { const b = state.bills.find(x => x.billNo === p.billNo); if (!b) err('Bill not found.'); return Object.assign({ shop: { name: 'Metro Nexora', gstin: '33ACIFM9066G1ZZ', width: 80 } }, b); },
+    day_status(u) {
+      const t = ymd(now()); if (!state.day || state.day.date !== t) state.day = { date: t, status: 'Open', opening: 1200, openCount: null, openedBy: 'auto', openedAt: '', counted: null, closedBy: '', closedAt: '', note: '' };
+      const d = state.day; state.moves = (state.moves || []).filter(m => m.date === t);
+      return { day: { date: d.date, status: d.status, opened: d.openCount != null, openedBy: d.openedBy, openedAt: d.openedAt, closedBy: d.closedBy, closedAt: d.closedAt }, moves: state.moves.map(m => ({ time: m.time.slice(11, 16), kind: m.kind, amt: m.amt, reason: m.reason, by: m.by })) };
+    },
+    day_open(u, p) { H.day_status(u); const a = Number(p.cash); if (!(a >= 0) || p.cash === '') err('Enter the cash in the drawer in rupees.'); if (state.day.openCount != null && u.role === 'staff') err('The opening count is already done. Ask the admin to correct it.'); Object.assign(state.day, { openCount: a, openedBy: u.username, openedAt: new Date().toISOString().replace('T', ' ').slice(0, 19) }); return H.day_status(u); },
+    cash_move(u, p) { H.day_status(u); const a = Number(p.amt); if (!(a > 0)) err('Enter the amount.'); if ((p.reason || '').trim().length < 3) err('Write what the cash was for.'); if (state.day.status !== 'Open') err('Today is already closed.'); state.moves.push({ date: state.day.date, time: new Date().toISOString().replace('T', ' ').slice(0, 19), kind: p.kind === 'out' ? 'Out' : 'In', amt: a, reason: p.reason, by: u.username }); return H.day_status(u); },
+    day_close(u, p) { H.day_status(u); const a = Number(p.cash); if (!(a >= 0) || p.cash === '') err('Enter the cash you counted in rupees.'); if (state.day.status !== 'Open' && u.role === 'staff') err('Today is already closed. Ask the admin to correct it.'); Object.assign(state.day, { status: 'Closed', counted: a, closedBy: u.username, closedAt: new Date().toISOString().replace('T', ' ').slice(0, 19), note: p.note || '' }); return { closed: true, status: H.day_status(u) }; },
+    owner_day(u, p) {
+      H.day_status(u); const date = p.date || ymd(now()), live = state.bills.filter(b => b.date === date && !b.voided), modes = {}, rates = {}, staff = {}, top = {}, r2 = x => Math.round(x * 100) / 100;
+      let gross = 0, returns = 0, gst = 0;
+      live.forEach(b => { const ret = b.type === 'Return', sg = ret ? -1 : 1, pays = b.payments && b.payments.length ? b.payments : [{ mode: b.mode, amt: b.total }];
+        pays.forEach(x => { const m = modes[x.mode] || (modes[x.mode] = { mode: x.mode, sales: 0, refunds: 0, net: 0 }); if (ret) m.refunds += x.amt; else m.sales += x.amt; m.net += sg * x.amt; });
+        if (ret) returns += b.total; else gross += b.total;
+        b.lines.forEach(l => { const g = l.g ?? 18, ga = l.amt * g / (100 + g), rt = rates[g] || (rates[g] = { rate: g, taxable: 0, gst: 0, total: 0 }); rt.total += sg * l.amt; rt.gst += sg * ga; rt.taxable += sg * (l.amt - ga); gst += sg * ga; if (!ret) { const q = top[l.code] || (top[l.code] = { code: l.code, name: l.name, qty: 0, amt: 0 }); q.qty += l.qty; q.amt += l.amt; } });
+        const s = staff[b.by] || (staff[b.by] = { user: b.by, bills: 0, net: 0 }); s.bills++; s.net += sg * b.total; });
+      const mv = date === state.day.date ? state.moves : [], cin = mv.filter(m => m.kind === 'In').reduce((a, m) => a + m.amt, 0), cout = mv.filter(m => m.kind === 'Out').reduce((a, m) => a + m.amt, 0);
+      const cash = modes.Cash || { sales: 0, refunds: 0 }, d = date === state.day.date ? state.day : null, open = d ? (d.openCount ?? d.opening) : 0, exp = r2(open + cash.sales - cash.refunds + cin - cout);
+      const rr = o => { Object.keys(o).forEach(k => { if (typeof o[k] === 'number') o[k] = r2(o[k]); }); return o; };
+      return { date, asOf: new Date().toISOString().replace('T', ' ').slice(0, 19), totals: rr({ gross, returns, net: gross - returns, gst, taxable: gross - returns - gst, bills: live.length, voids: state.bills.filter(b => b.date === date && b.voided).length }), voidList: state.bills.filter(b => b.date === date && b.voided).map(b => b.billNo),
+        modes: Object.values(modes).map(rr), gst: Object.values(rates).map(rr), staff: Object.values(staff).map(rr), top: Object.values(top).map(rr).slice(0, 10), cashSales: r2(cash.sales), cashRefunds: r2(cash.refunds), cashIn: cin, cashOut: cout,
+        moves: mv.map(m => ({ time: m.time, kind: m.kind, amt: m.amt, reason: m.reason, by: m.by })),
+        book: d ? { status: d.status, carried: d.opening, openCount: d.openCount, openDiff: d.openCount != null ? r2(d.openCount - d.opening) : null, openedBy: d.openedBy, openedAt: d.openedAt, expected: exp, counted: d.counted, diff: d.counted != null ? r2(d.counted - exp) : null, closedBy: d.closedBy, closedAt: d.closedAt, note: d.note } : null };
+    },
+    owner_range(u, p) {
+      const days = []; let net = 0, gst = 0, bills = 0, diff = 0; const modes = {}, rates = {};
+      for (let dt = p.to; dt >= p.from; dt = new Date(new Date(dt + 'T12:00:00Z').getTime() - 864e5).toISOString().slice(0, 10)) {
+        const x = H.owner_day(u, { date: dt }); if (!x.totals.bills && !x.book) continue;
+        days.push({ date: dt, net: x.totals.net, gross: x.totals.gross, returns: x.totals.returns, gst: x.totals.gst, bills: x.totals.bills, voids: x.totals.voids, modes: x.modes, status: x.book ? x.book.status : '-', expected: x.book ? x.book.expected : 0, counted: x.book ? x.book.counted : null, diff: x.book ? x.book.diff : null });
+        net += x.totals.net; gst += x.totals.gst; bills += x.totals.bills; diff += x.book?.diff || 0;
+        x.modes.forEach(m => { const a = modes[m.mode] || (modes[m.mode] = { mode: m.mode, sales: 0, refunds: 0, net: 0 }); a.sales += m.sales; a.refunds += m.refunds; a.net += m.net; });
+        x.gst.forEach(g => { const a = rates[g.rate] || (rates[g.rate] = { rate: g.rate, taxable: 0, gst: 0, total: 0 }); a.taxable += g.taxable; a.gst += g.gst; a.total += g.total; });
+      }
+      return { from: p.from, to: p.to, days, totals: { net, gst, taxable: net - gst, bills, diff, gross: net, returns: 0, voids: 0 }, modes: Object.values(modes), gst: Object.values(rates) };
+    },
+    owner_mail: () => ({ sent: 'o***@example.com', name: 'MetroNexora_demo.csv' }),
     my_today(u) {
       const mine = state.bills.filter(b => b.by === u.username && b.date === ymd(now()) && !b.voided);
       const sum = f => Math.round(mine.filter(f).reduce((a, b) => a + (b.type === 'Return' ? 0 : b.total), 0) * 100) / 100;
+      if (u.role !== 'owner') return { bills: mine.length, items: mine.reduce((a, b) => a + b.lines.length, 0) };
       return { sales: sum(() => true), returns: mine.filter(b => b.type === 'Return').reduce((a, b) => a + b.total, 0), cash: sum(b => b.mode === 'Cash'), upi: sum(b => /UPI/.test(b.mode)), other: sum(b => b.mode !== 'Cash' && !/UPI/.test(b.mode)), bills: mine.length };
     },
-    home() {
+    home(u) {
       const t = ymd(now()), live = state.bills.filter(b => !b.voided), today = live.filter(b => b.date === t && b.type !== 'Return');
       const sum = a => a.reduce((s, b) => s + b.total, 0);
       const pay = {}; today.forEach(b => pay[b.mode] = (pay[b.mode] || 0) + b.total);
       const low = state.products.filter(p => !p.x && state.stock[p.c] <= 2).map(p => ({ code: p.c, name: p.n, stock: state.stock[p.c], reorder: 2, status: state.stock[p.c] <= 0 ? 'Out' : 'Low' })).sort((a, b) => a.stock - b.stock);
       const top = {}; live.forEach(b => b.lines.forEach(l => { const q = top[l.code] || (top[l.code] = { code: l.code, name: l.name, qty: 0, amt: 0 }); q.qty += l.qty; q.amt += l.amt; }));
-      return { asOf: new Date().toISOString(), kpi: { today: sum(today), week: sum(today) * 3, month: sum(today) * 9, returnsMonth: 0, itemsToday: today.length, cashToday: sum(today.filter(b => b.mode === 'Cash')), billsToday: today.length }, pay: Object.keys(pay).map(m => ({ mode: m, amt: pay[m] })), days: [0, 1, 2, 3, 4, 5, 6].map(i => ({ date: ymd(new Date(now().getTime() - i * 864e5)), sales: i ? 1800 + (hash('d' + i) % 4000) : sum(today), returns: i % 3 === 0 ? 0 : 150 })), top: Object.values(top).sort((a, b) => b.amt - a.amt).slice(0, 8), lowCount: low.length, low: low.slice(0, 30), stockValue: 270355 };
+      if (u.role !== 'owner') return { asOf: new Date().toISOString(), money: false, kpi: { billsToday: today.length }, pay: [], days: [], top: Object.values(top).slice(0, 8).map(x => ({ code: x.code, name: x.name, qty: x.qty })), lowCount: low.length, low: low.slice(0, 30) };
+      return { asOf: new Date().toISOString(), money: true, kpi: { today: sum(today), week: sum(today) * 3, month: sum(today) * 9, returnsMonth: 0, itemsToday: today.length, cashToday: sum(today.filter(b => b.mode === 'Cash')), billsToday: today.length }, pay: Object.keys(pay).map(m => ({ mode: m, amt: pay[m] })), days: [0, 1, 2, 3, 4, 5, 6].map(i => ({ date: ymd(new Date(now().getTime() - i * 864e5)), sales: i ? 1800 + (hash('d' + i) % 4000) : sum(today), returns: i % 3 === 0 ? 0 : 150 })), top: Object.values(top).sort((a, b) => b.amt - a.amt).slice(0, 8), lowCount: low.length, low: low.slice(0, 30), stockValue: 270355 };
     },
     product_add(u, p) {
       if (!(Number(p.price) > 0)) err('Enter the selling price (more than 0).');
@@ -145,7 +184,7 @@
       if ((p.reason || '').trim().length < 4) err('Write the reason for voiding.');
       b.voided = true; b.lines.forEach(l => { if (state.stock[l.code] != null) state.stock[l.code] += b.type === 'Return' ? -l.qty : l.qty; }); log(u, 'VOID', b.billNo, { reason: p.reason }); return { billNo: b.billNo, reversed: b.lines.length };
     },
-    users_list: () => USERS.map(x => ({ username: x.username, name: x.name, role: x.role, active: x.active, email: '', lastLogin: '', locked: false })),
+    users_list: () => USERS.map(x => ({ username: x.username, name: x.name, role: x.role, owner: !!x.owner, active: x.active, email: x.email || '', lastLogin: '', locked: false })),
     user_create(u, p) { if (USERS.find(x => x.username === p.username)) err('That username already exists.'); USERS.push({ username: p.username, name: p.name, role: p.role, pin: p.pin, active: true }); log(u, 'USER_CREATE', p.username, { role: p.role }); return H.users_list(); },
     user_update(u, p) { const x = USERS.find(q => q.username === p.username); if (!x) err('No such user.'); if (p.role) x.role = p.role; if (p.active != null) x.active = !!p.active; if (p.pin) x.pin = p.pin; log(u, 'USER_EDIT', p.username, p); return H.users_list(); },
     audit_list: (u, p) => state.audit.filter(a => (!p.action || a.action === p.action)).slice(0, 200),
@@ -167,7 +206,7 @@
       await load(); await new Promise(r => setTimeout(r, 120));
       const u = user(token); if (!u) err('Please sign in again.', 'AUTH');
       if (action === 'catalogue_public') return { updated: ymd(now()), items: state.products.filter(x => !x.x).map(x => ({ c: x.c, n: x.n, k: x.k, p: x.p, a: state.stock[x.c] > 0 ? 1 : 0 })) };
-      const ok = rules[u.role]; if (!(ok[0] === '*' || ok.includes(action))) { log(u, 'DENIED', action, {}); err('Your login is not allowed to do this.', 'DENIED'); }
+      const ok = rules[u.role]; if (!(ok[0] === '*' || ok.includes(action)) || (/^owner_/.test(action) && u.role !== 'owner')) { log(u, 'DENIED', action, {}); err('Your login is not allowed to do this.', 'DENIED'); }
       const f = H[action]; if (!f) err('Unknown request.', 'BAD');
       return JSON.parse(JSON.stringify(f(u, p || {}, token)));
     }
