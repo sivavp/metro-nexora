@@ -394,8 +394,8 @@ function renderCart(flashIdx) {
   });
   $$('[data-deal]', box).forEach(b => b.addEventListener('click', () => { c.deals.splice(+b.dataset.deal, 1); saveCart(); renderCart(); }));
   $('[data-final]', box)?.addEventListener('click', () => { c.final = ''; saveCart(); renderCart(); });
-  $('#dealBtn', box)?.addEventListener('click', dealModal);
-  $('#roundBtn', box)?.addEventListener('click', roundModal);
+  $('#dealBtn', box)?.addEventListener('click', () => dealModal());
+  $('#roundBtn', box)?.addEventListener('click', () => roundModal());
   renderFoot();
 }
 function renderFoot() {
@@ -657,7 +657,7 @@ function screenItems() {
     $('#il').innerHTML = list.length ? list.map(p => `<div class="it" data-c="${esc(p.c)}">${thumb(p)}<div class="grow"><div class="nm">${esc(p.n)}</div><div class="cd">${esc(p.c)} · ${esc(p.k || '')}${p.rk ? ' · ' + esc(p.rk) : ''} · GST ${p.g}%</div></div><div class="right"><b>${p.p ? money(p.p) : '<span class="warn">no price</span>'}</b><div>${stockPill(p)}</div></div></div>`).join('') : '<div class="empty">Nothing found.</div>';
     $$('#il .it').forEach(el => el.addEventListener('click', () => itemModal(prodMap()[el.dataset.c.toUpperCase()])));
   };
-  $('#iq').addEventListener('input', draw); $('#newIt').addEventListener('click', newItemModal); draw();
+  $('#iq').addEventListener('input', draw); $('#newIt').addEventListener('click', () => newItemModal()); draw();
   if (!S.cat) refreshCatalogue().then(draw);
 }
 async function itemModal(p) {
@@ -997,13 +997,14 @@ async function adminProducts() {
     } catch (err) { $('#xp').innerHTML = `<div class="err">${esc(err.message || 'Could not read the file.')}</div>`; }
   });
 }
+const shortTime = v => { if (!v) return 'never'; const d = new Date(v); return isNaN(d) ? String(v).slice(0, 16) : d.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
 async function adminUsers() {
   const box = $('#ab'); box.innerHTML = '<div class="empty">Loading...</div>';
   try {
     const u = await call('users_list');
-    box.innerHTML = `<button class="btn pri block" id="nu">+ Add a person</button><div class="card" style="margin-top:10px"><div class="list">${u.map(x => `<div class="it" data-u="${esc(x.username)}"><div class="grow"><div class="nm">${esc(x.name)} ${x.locked ? '<span class="pill out">locked</span>' : ''}</div><div class="cd">${esc(x.username)} · last in ${esc(x.lastLogin || 'never')}</div></div><span class="pill ${x.owner ? 'deal' : x.active ? 'ok' : 'out'}">${x.owner ? '★ owner' : esc(x.role)}${x.active ? '' : ' · off'}</span></div>`).join('')}</div></div>
+    box.innerHTML = `<button class="btn pri block" id="nu">+ Add a person</button><div class="card" style="margin-top:10px"><div class="list">${u.map(x => `<div class="it" data-u="${esc(x.username)}"><div class="grow"><div class="nm">${esc(x.name)} ${x.locked ? '<span class="pill out">locked</span>' : ''}</div><div class="cd">${esc(x.username)} · last in ${esc(shortTime(x.lastLogin))}</div></div><span class="pill ${x.owner ? 'deal' : x.active ? 'ok' : 'out'}">${x.owner ? '★ owner' : esc(x.role)}${x.active ? '' : ' · off'}</span></div>`).join('')}</div></div>
     <div class="note"><b>staff</b> = bill, add new items, open and close the day. <b>viewer</b> = look only. <b>admin</b> = everything except money reports. <b>owner</b> = everything, plus sales, GST, payments and the cash drawer. Nobody can delete anything.</div>`;
-    $('#nu').addEventListener('click', userModal); $$('.it', box).forEach(el => el.addEventListener('click', () => userModal(u.find(x => x.username === el.dataset.u))));
+    $('#nu').addEventListener('click', () => userModal()); $$('.it', box).forEach(el => el.addEventListener('click', () => userModal(u.find(x => x.username === el.dataset.u))));
   } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 async function userModal(u) {
