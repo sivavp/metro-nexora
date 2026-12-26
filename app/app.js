@@ -100,6 +100,7 @@ function showLogin(msg) {
       <button class="btn pri block" style="margin-top:14px">Sign in</button>
     </form>
     <p style="text-align:center;margin:12px 0 0"><button class="btn link" id="forgot" type="button">Forgot PIN?</button></p>
+    ${isInstalled() ? '' : '<p style="text-align:center;margin:4px 0 0"><button class="btn link" id="inst" type="button">📲 Install as phone app</button></p>'}
     ${DEMO ? `<div class="note" style="margin-top:14px"><b>Demo mode</b> (fake data, nothing is saved).<br>admin / demo-admin<br>staff / demo-staff<br>viewer / demo-view</div>` : ''}
     <p class="mute small" style="text-align:center;margin-top:14px">Every sign-in and every change is recorded with your name.</p></div>`;
   const f = $('#lf');
@@ -109,6 +110,7 @@ function showLogin(msg) {
     catch (err) { $('#lerr').innerHTML = `<div class="err">${esc(err.message)}</div>`; $('#p').value = ''; } finally { b.disabled = false; }
   });
   $('#forgot').onclick = () => forgotPin($('#u').value.trim());
+  if ($('#inst')) $('#inst').onclick = installApp;
   $('#u').focus();
 }
 /* Forgot PIN: a 6-digit code goes to the email saved for this login; with it you set a new PIN. */
@@ -154,6 +156,19 @@ function forgotPin(name) {
       };
     }
   });
+}
+/* Install as a phone app (Android: Chrome's install prompt; iPhone: Safari > Share > Add to Home Screen). */
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
+window.addEventListener('appinstalled', () => { installEvt = null; toast('Installed. Open "MN Shop" from your home screen.', 'ok'); });
+function isInstalled() { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; }
+async function installApp() {
+  if (installEvt) { installEvt.prompt(); const r = await installEvt.userChoice; installEvt = null; if (r.outcome !== 'accepted') toast('Not installed. You can do it later from the menu.'); return; }
+  const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1), inApp = /FBAN|FBAV|Instagram|WhatsApp|Line\//.test(ua);
+  const steps = inApp ? `<p>This page is open inside another app. Open it in ${ios ? 'Safari' : 'Chrome'} first: tap the <b>⋯</b> menu › <b>Open in browser</b>. Then tap Install again.</p>`
+    : ios ? `<ol class="steps"><li>This must be open in <b>Safari</b>.</li><li>Tap the <b>Share</b> button <span class="kbd">⬆︎</span> (bottom of the screen, or top on iPad).</li><li>Scroll down and tap <b>Add to Home Screen</b>.</li><li>Tap <b>Add</b>. The <b>MN Shop</b> icon appears on your home screen.</li></ol>`
+    : `<ol class="steps"><li>Open this page in <b>Chrome</b>.</li><li>Tap the <b>⋮</b> menu (top right).</li><li>Tap <b>Install app</b> (or <b>Add to Home screen</b>).</li><li>Tap <b>Install</b>. The <b>MN Shop</b> icon appears with your apps.</li></ol>`;
+  await modal(`<h2 style="margin-top:0">Install MN Shop on this phone</h2>${steps}<p class="mute small">It opens full screen like a normal app, keeps you signed in, and updates itself. Nothing to download from a store.</p><div class="row" style="margin-top:12px"><button class="btn pri grow" data-close="null">OK</button></div>`);
 }
 function authLost() { token = null; store.del('mn.sess'); S.user = null; showLogin('Your session ended. Sign in again. Your unsaved bill is kept.'); }
 async function start(d) {
@@ -823,10 +838,17 @@ function parseBook(wb) {
     if (ci < 0 || pi < 0) return;
     for (let r = h + 1; r < a.length; r++) {
       const row = a[r], c = String(row[ci] ?? '').trim(); if (!c) continue;
-      out.push({ c, n: String(row[di] ?? '').split('\n')[0].replace(/\s+/g, ' ').trim(), p: Number(String(row[pi]).replace(/[₹,\s]/g, '')) || 0, stk: si >= 0 && row[si] !== '' ? Number(row[si]) : '', rk: ri >= 0 ? String(row[ri]).trim() : '', hs: hi >= 0 ? String(row[hi]).trim() : '', sup: name.trim() });
+      out.push({ c, n: String(row[di] ?? '').split('\n')[0].replace(/\s+/g, ' ').trim(), p: Number(String(row[pi]).replace(/[₹,\s]/g, '')) || 0, stk: si >= 0 && row[si] !== '' && row[si] != null ? Number(row[si]) : '', rk: ri >= 0 ? String(row[ri]).trim() : '', hs: hi >= 0 ? String(row[hi]).trim() : '', sup: name.trim().replace(/\s*\(\d+\)$/, '') });
     }
   });
-  return out;
+  // The same code can appear on two sheets (e.g. "JSS" and a copy "JSS (2)"): merge them, filling blanks from the other copy.
+  const by = new Map();
+  out.forEach(r => {
+    const k = r.c.toUpperCase().replace(/\s+/g, ''), o = by.get(k);
+    if (!o) { by.set(k, r); return; }
+    if (!o.p && r.p) o.p = r.p; if (o.stk === '' && r.stk !== '') o.stk = r.stk; if (!o.n && r.n) o.n = r.n; if (!o.rk && r.rk) o.rk = r.rk; if (!o.hs && r.hs) o.hs = r.hs;
+  });
+  return [...by.values()];
 }
 async function adminProducts() {
   const box = $('#ab');
@@ -943,8 +965,9 @@ async function adminRules() {
 
 /* ------------------------------ boot ------------------------------ */
 $('#userBtn').addEventListener('click', async () => {
-  const a = await modal(`<h2 style="margin-top:0">${esc(S.user.name)}</h2><div class="mute">${esc(S.user.username)} · ${esc(S.user.role)}</div><div class="row" style="margin-top:14px;flex-direction:column;align-items:stretch"><button class="btn ghost" data-close="pin">Change my PIN</button><button class="btn bad" data-close="out">Sign out</button><button class="btn ghost" data-close="null">Close</button></div>`);
-  if (a === 'pin') changePin();
+  const a = await modal(`<h2 style="margin-top:0">${esc(S.user.name)}</h2><div class="mute">${esc(S.user.username)} · ${esc(S.user.role)}</div><div class="row" style="margin-top:14px;flex-direction:column;align-items:stretch"><button class="btn ghost" data-close="pin">Change my PIN</button>${isInstalled() ? '' : '<button class="btn ghost" data-close="install">📲 Install as phone app</button>'}<button class="btn bad" data-close="out">Sign out</button><button class="btn ghost" data-close="null">Close</button></div>`);
+  if (a === 'install') installApp();
+  else if (a === 'pin') changePin();
   if (a === 'out') { try { await call('logout'); } catch { } token = null; store.del('mn.sess'); S.user = null; showLogin(''); }
 });
 const setOnline = () => { $('#offline').hidden = navigator.onLine; };
