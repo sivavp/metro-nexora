@@ -121,6 +121,9 @@
       return { from: p.from, to: p.to, days, totals: { net, gst, taxable: net - gst, bills, diff, gross: net, returns: 0, voids: 0 }, modes: Object.values(modes), gst: Object.values(rates) };
     },
     owner_mail: () => ({ sent: 'o***@example.com', name: 'MetroNexora_demo.csv' }),
+    owner_stock() { const st = state.stock || {}; const ps = (state.products || []).filter(p => !p.x); return { asOf: new Date().toISOString(), noPrice: ps.filter(p => !(p.p > 0)).map(p => ({ c: p.c, n: p.n })), toOrder: ps.filter(p => (st[p.c] ?? 5) <= (p.r || 2)).slice(0, 25).map(p => ({ c: p.c, n: p.n, stock: st[p.c] ?? 0, reorder: p.r || 2, sup: p.k })), outOfStock: ps.filter(p => (st[p.c] ?? 5) <= 0).length }; },
+    owner_stock_mail: () => ({ sent: 'o***@example.com', noPrice: 0, toOrder: 3 }),
+    sales_import: (u, p) => ({ rows: p.rows.length, toAdd: p.rows.length, already: 0, skipped: [], byDay: p.rows.reduce((a, r) => (a[r.date] = (a[r.date] || 0) + 1, a), {}), total: p.rows.reduce((a, r) => a + r.amt, 0), applied: !p.dry }),
     bill_delete(u, p) { if (u.role === 'staff') err('Your login is not allowed to do this.', 'DENIED'); if (String(p.confirm).toUpperCase() !== p.billNo) err('Type the bill number to confirm.'); const i = state.bills.findIndex(b => b.billNo === p.billNo); if (i < 0) err('Bill not found.'); state.bills.splice(i, 1); log(u, 'BILL_DELETE', p.billNo, { reason: p.reason }); return { deleted: p.billNo, lines: 1 }; },
     test_reset(u, p) { if (String(p.confirm).toUpperCase() !== 'DELETE ALL') err('Type DELETE ALL to confirm.'); const n = state.bills.length; state.bills = []; state.day = null; state.moves = []; return { cleared: n, backup: 'Metro Nexora backup (demo)' }; },
     my_today(u) {

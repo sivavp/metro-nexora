@@ -46,6 +46,9 @@ function newCart() { return { cid: uid(), type: 'Sale', mode: '', split: false, 
 const saveCart = () => store.set('mn.cart', S.cart);
 const prodMap = () => { if (!S._pm || S._pmv !== S.cat?.ver) { S._pm = {}; (S.cat?.products || []).forEach(p => S._pm[p.c.toUpperCase()] = p); S._pmv = S.cat?.ver; } return S._pm; };
 const stockOf = c => S.stock.s?.[c];
+const barMap = () => { if (!S._bm || S._bmv !== S.cat?.ver) { S._bm = {}; (S.cat?.products || []).forEach(p => { if (p.b) S._bm[String(p.b).toUpperCase()] = p; }); S._bmv = S.cat?.ver; } return S._bm; };
+/** A scanned or typed code: our MN code, the box barcode, or an MN code inside a longer text. */
+const findCode = raw => { const c = String(raw || '').trim().toUpperCase(); return prodMap()[c] || barMap()[c] || barMap()[c.replace(/^0+/, '')] || prodMap()[(c.match(/MN\d{3,}/) || [''])[0]] || null; };
 const isAdmin = () => S.user?.role === 'admin' || S.user?.role === 'owner';
 const isOwner = () => S.user?.role === 'owner';
 const canBill = () => S.user && S.user.role !== 'viewer';
@@ -240,7 +243,7 @@ function search(q, limit = 8) {
   const out = [];
   for (const p of prods) {
     const code = p.c.toLowerCase(), name = p.n.toLowerCase();
-    if (code === q) { out.push([100, p]); continue; }
+    if (code === q || (p.b && String(p.b).toLowerCase() === q)) { out.push([100, p]); continue; }
     let score = 0, ok = true;
     for (const t of toks) {
       let s = 0;
@@ -317,8 +320,9 @@ function payParts() {
 /* ------------------------------ BILL screen ------------------------------ */
 function screenBill() {
   if (!canBill()) return go('home');
+  S.billStep = S.billStep || 'items';
   $('#view').innerHTML = `
-  <div class="card"><div class="row"><input id="q" placeholder="Scan, or type code / name" autocomplete="off" autocapitalize="none" autocorrect="off" enterkeyhint="search"><button class="btn pri" id="camBtn" style="white-space:nowrap">Camera</button></div>
+  <div class="card" id="scanCard"><div class="row"><input id="q" placeholder="Scan, or type code / name" autocomplete="off" autocapitalize="none" autocorrect="off" enterkeyhint="search"><button class="btn pri" id="camBtn" style="white-space:nowrap">Camera</button></div>
   <div id="res" class="list"></div></div>
   <div id="tiles"></div>
   <div class="card" id="cartBox"></div>
@@ -328,7 +332,7 @@ function screenBill() {
   q.addEventListener('keydown', e => {
     if (e.key !== 'Enter') return; e.preventDefault();
     const v = q.value.trim(); if (!v) return;
-    const hit = prodMap()[v.toUpperCase()] || (() => { const r = search(v, 3); return r.length === 1 ? r[0] : null; })();
+    const hit = findCode(v) || (() => { const r = search(v, 3); return r.length === 1 ? r[0] : null; })();
     if (hit) addToCart(hit); else if (!/\s/.test(v) && /^[A-Za-z0-9 ]{3,}$/.test(v) && !search(v, 1).length) toast('Code "' + v + '" is not in the product list.', 'bad');
   });
   $('#camBtn').addEventListener('click', openCamera);
@@ -357,9 +361,27 @@ function addToCart(p, silent) {
   const q = $('#q'); if (q) { q.value = ''; renderResults(); if (matchMedia('(pointer:fine)').matches) q.focus(); }
   renderCart(l ? S.cart.lines.indexOf(l) : S.cart.lines.length - 1);
 }
+function setStep(st) {
+  S.billStep = st;
+  const pay = st === 'pay';
+  if ($('#scanCard')) $('#scanCard').hidden = pay;
+  if ($('#tiles')) $('#tiles').hidden = pay;
+  renderCart(); $('#view').scrollTop = 0; window.scrollTo(0, 0);
+}
+function payStepSummary(t) {
+  const c = S.cart;
+  return `<div class="row" style="justify-content:space-between;align-items:center"><button class="btn ghost sm" id="backItems">‹ Back to items</button><b>${c.lines.length} item${c.lines.length > 1 ? 's' : ''} · ${t.L.reduce((a, x) => a + x.l.qty, 0)} pcs</b></div>
+    <div class="list" style="margin-top:8px">${t.L.map(x => `<div class="row small" style="justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--line)"><span class="grow">${esc(x.l.name.slice(0, 48))} <span class="mute">× ${x.l.qty}</span></span><b class="mono">${rs(x.amtP)}</b></div>`).join('')}</div>
+    ${(c.deals || []).length || (c.final !== '' && c.final != null) ? `<div class="mute small" style="margin-top:6px">${(c.deals || []).length ? 'Combo price applied. ' : ''}${c.final !== '' && c.final != null ? 'Rounded to ' + money(c.final) + '.' : ''}</div>` : ''}`;
+}
 function renderCart(flashIdx) {
   const box = $('#cartBox'); if (!box) return;
   const c = S.cart, t = priced();
+  if (S.billStep === 'pay') {
+    if (!c.lines.length) return setStep('items');
+    box.innerHTML = payStepSummary(t); $('#backItems').onclick = () => setStep('items'); renderFoot(); return;
+  }
+
   let h = c.type !== 'Sale' ? `<div class="retbar">${c.type === 'Return' ? 'RETURN: stock goes back, money goes back to the customer' : 'EXCHANGE'}</div>` : '';
   h += c.lines.length ? t.L.map((x, i) => {
     const l = x.l, p = prodMap()[l.code.toUpperCase()], st = stockOf(l.code), over = c.type !== 'Return' && !l.x && st != null && l.qty > st;
@@ -400,6 +422,15 @@ function renderCart(flashIdx) {
 function renderFoot() {
   const box = $('#footBox'); if (!box) return;
   const c = S.cart, t = priced(), cfg = S.config, parts = payParts();
+  const foot = box.closest('.foot'); if (foot) foot.classList.toggle('payfoot', S.billStep === 'pay');
+  if (S.billStep !== 'pay') {
+    const pcs = c.lines.reduce((a, l) => a + l.qty, 0);
+    box.innerHTML = `<div class="row" style="align-items:center;gap:10px"><div class="grow"><div class="mute small">${c.lines.length ? c.lines.length + ' item' + (c.lines.length > 1 ? 's' : '') + ' · ' + pcs + ' pcs' : 'No items yet'}${c.type !== 'Sale' ? ' · ' + esc(c.type) : ''}</div><div class="total mono" style="font-size:26px">${money(t.tot)}</div></div>
+      <button class="btn ok" id="toPay" style="min-width:150px" ${c.lines.length ? '' : 'disabled'}>Payment ›</button></div>`;
+    $('#toPay').addEventListener('click', () => { if (t.over.length) return toast('Discount is more than ' + cfg.maxDisc + '% on ' + t.over.map(x => x.l.code).join(', ') + '. Ask the admin.', 'bad'); setStep('pay'); });
+    return;
+  }
+
   const usedP = c.split ? c.pays.slice(0, -1).reduce((a, r) => a + P(r.amt), 0) : 0, lastP = t.totP - usedP;
   const payOk = c.split ? c.pays.slice(0, -1).every(r => P(r.amt) > 0) && lastP > 0 : !!c.mode;
   const upiP = parts.filter(x => isUpi(x.mode)).reduce((a, x) => a + x.p, 0);
@@ -446,7 +477,7 @@ function renderFoot() {
     if (k.length === 10 && !c.customer.trim()) { const m = S.customers.find(x => phoneKey(x.ph) === k); if (m) { c.customer = m.n; $('#cust').value = m.n; toast('Customer: ' + m.n); } }
     phHint(); saveCart();
   });
-  $('#clr').addEventListener('click', async () => { if (!c.lines.length || await askYes('Clear this bill?', 'All items on this bill will be removed.', 'Clear')) { S.cart = newCart(); saveCart(); renderCart(); } });
+  $('#clr').addEventListener('click', async () => { if (!c.lines.length || await askYes('Clear this bill?', 'All items on this bill will be removed.', 'Clear')) { S.cart = newCart(); saveCart(); setStep('items'); } });
   const sb = $('#save'); sb.addEventListener('click', busyBtn(sb, saveBill));
   if (!S.customers.length && canBill()) call('customers').then(d => { S.customers = d; }).catch(() => { });
 }
@@ -553,7 +584,7 @@ async function saveBill() {
 }
 async function billSaved(b) {
   b.lines.forEach(l => { const p = prodMap()[l.code.toUpperCase()]; if (p && !p.x && S.stock.s?.[l.code] != null && !b.replay) S.stock.s[l.code] += (b.type === 'Return' ? l.qty : -l.qty); });
-  S.cart = newCart(); saveCart(); S.customers = []; renderCart();
+  S.cart = newCart(); saveCart(); S.customers = []; S.billStep = 'items'; if ($('#scanCard')) setStep('items'); else renderCart();
   beep();
   // Send the bill to the customer's WhatsApp straight away. Browsers allow this right after the Save tap;
   // if one blocks it, the receipt shows a big WhatsApp button instead.
@@ -742,46 +773,60 @@ async function deleteFlow(b) {
 /* ------------------------------ camera ------------------------------ */
 let camStream = null, camStop = null;
 function stopCamera() { try { camStop?.(); } catch { } camStop = null; camStream?.getTracks().forEach(t => t.stop()); camStream = null; }
-async function openCamera() {
-  if (!navigator.mediaDevices?.getUserMedia) return toast('Camera is not available in this browser. Use the scanner gun or type the code.', 'bad');
-  const added = []; let last = '', lastT = 0;
-  const onCode = raw => {
-    const code = String(raw).trim().toUpperCase(), now = Date.now();
-    if (code === last && now - lastT < 1600) return; last = code; lastT = now;
-    const p = prodMap()[code] || prodMap()[(code.match(/MN\d{3,}/) || [''])[0]];
-    if (!p) { toast('"' + code.slice(0, 20) + '" is not in the product list.', 'bad'); return; }
-    addToCart(p, true); beep(); added.push(p.c); const s = $('#camStatus'); if (s) s.innerHTML = `Added <b>${esc(p.n.slice(0, 40))}</b> · ${added.length} scanned`;
-  };
-  const done = modal(`<h2 style="margin-top:0">Scan items</h2><video id="cam" playsinline muted autoplay></video><div id="camStatus" class="mute" style="margin:8px 0">Point at the barcode. Each scan adds one.</div><button class="btn ok block" data-close="done">Done</button>`, {
+async function cameraModal(title, hint, onCode) {
+  if (!navigator.mediaDevices?.getUserMedia) { toast('Camera is not available here. Use the scanner gun or type the code.', 'bad'); return null; }
+  const done = modal(`<h2 style="margin-top:0">${esc(title)}</h2><video id="cam" playsinline muted autoplay></video><div id="camStatus" class="mute" style="margin:8px 0">${esc(hint)}</div><button class="btn ok block" data-close="done">Done</button>`, {
     cancel: false,
-    onMount: async el => {
+    onMount: async (el, close) => {
       try {
         camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
         const v = $('#cam', el); v.srcObject = camStream; await v.play();
+        let last = '', lastT = 0;
+        const hit = raw => { const c = String(raw).trim(), now = Date.now(); if (!c || (c === last && now - lastT < 1600)) return; last = c; lastT = now; onCode(c, close); };
         if ('BarcodeDetector' in window) {
-          const det = new BarcodeDetector({ formats: ['code_128', 'code_39', 'ean_13', 'ean_8', 'upc_a', 'qr_code'] }); let run = true;
+          const det = new BarcodeDetector({ formats: ['code_128', 'code_39', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf', 'qr_code'] }); let run = true;
           camStop = () => { run = false; };
-          (async function loop() { while (run) { try { const r = await det.detect(v); if (r[0]) onCode(r[0].rawValue); } catch { } await new Promise(r => setTimeout(r, 220)); } })();
+          (async function loop() { while (run) { try { const r = await det.detect(v); if (r[0]) hit(r[0].rawValue); } catch { } await new Promise(r => setTimeout(r, 200)); } })();
         } else {
-          await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js'; s.onload = res; s.onerror = () => rej(new Error('Could not load the scanner library. Check the internet.')); document.head.append(s); });
+          await new Promise((res, rej) => { const s2 = document.createElement('script'); s2.src = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js'; s2.onload = res; s2.onerror = () => rej(new Error('Could not load the scanner. Check the internet.')); document.head.append(s2); });
           const rd = new ZXing.BrowserMultiFormatReader(); camStop = () => rd.reset();
-          rd.decodeFromVideoElement(v, r => { if (r) onCode(r.getText()); });
+          rd.decodeFromVideoElement(v, r => { if (r) hit(r.getText()); });
         }
-      } catch (e) { $('#camStatus', el).innerHTML = `<div class="err">${esc(e.name === 'NotAllowedError' ? 'Camera permission was refused. Allow it in the browser settings for this site.' : e.message || 'Camera failed.')}</div>`; }
+      } catch (e) { $('#camStatus', el).innerHTML = `<div class="err">${esc(e.name === 'NotAllowedError' ? 'Camera is off for this app. Allow the camera in phone Settings › Apps › MN Shop (or the browser) › Permissions.' : e.message || 'Camera failed.')}</div>`; }
     }
   });
-  await done; stopCamera();
+  const r = await done; stopCamera(); return r;
+}
+/** Bill screen: every scan adds one item. */
+async function openCamera() {
+  const added = [];
+  await cameraModal('Scan items', 'Point at the barcode. Each scan adds one.', raw => {
+    const p = findCode(raw);
+    if (!p) { toast('"' + raw.slice(0, 20) + '" is not in the product list. Add it in Items › Scan.', 'bad'); return; }
+    addToCart(p, true); beep(); added.push(p.c); const s2 = $('#camStatus'); if (s2) s2.innerHTML = `Added <b>${esc(p.n.slice(0, 40))}</b> · ${added.length} scanned`;
+  });
+}
+/** Scan one barcode and return its text (or null). */
+async function scanOnce(title = 'Scan barcode') {
+  const r = await cameraModal(title, 'Point at the barcode on the box.', (raw, close) => { beep(); close('code:' + raw); });
+  return r && String(r).startsWith('code:') ? String(r).slice(5).trim() : null;
 }
 
 /* ------------------------------ ITEMS ------------------------------ */
 function screenItems() {
-  $('#view').innerHTML = `<div class="row"><input id="iq" placeholder="Search items" autocomplete="off" autocapitalize="none"><button class="btn pri" id="newIt" style="white-space:nowrap">+ New</button></div><div class="card list" id="il" style="margin-top:10px"></div>`;
+  $('#view').innerHTML = `<div class="row"><input id="iq" placeholder="Search items" autocomplete="off" autocapitalize="none"><button class="btn ghost" id="scanIt" style="white-space:nowrap">Scan</button><button class="btn pri" id="newIt" style="white-space:nowrap">+ New</button></div><div class="card list" id="il" style="margin-top:10px"></div>`;
   const draw = () => {
-    const q = $('#iq').value, list = q.trim() ? search(q, 60) : (S.cat?.products || []).filter(p => !p.x).slice(0, 80);
+    const q = $('#iq').value, list = q.trim() ? (findCode(q) && !q.includes(' ') ? [findCode(q)] : search(q, 60)) : (S.cat?.products || []).filter(p => !p.x).slice(0, 80);
     $('#il').innerHTML = list.length ? list.map(p => `<div class="it" data-c="${esc(p.c)}">${thumb(p)}<div class="grow"><div class="nm">${esc(p.n)}</div><div class="cd">${esc(p.c)} · ${esc(p.k || '')}${p.rk ? ' · ' + esc(p.rk) : ''} · GST ${p.g}%</div></div><div class="right"><b>${p.p ? money(p.p) : '<span class="warn">no price</span>'}</b><div>${stockPill(p)}</div></div></div>`).join('') : '<div class="empty">Nothing found.</div>';
     $$('#il .it').forEach(el => el.addEventListener('click', () => itemModal(prodMap()[el.dataset.c.toUpperCase()])));
   };
   $('#iq').addEventListener('input', draw); $('#newIt').addEventListener('click', () => newItemModal()); draw();
+  $('#scanIt').addEventListener('click', async () => {
+    const code = await scanOnce('Scan a product'); if (!code) return;
+    const p = findCode(code);
+    if (p) return itemModal(p);
+    if (await askYes('New product?', `Barcode <b>${esc(code)}</b> is not in the list yet. Add it as a new product?`, 'Add product')) newItemModal({ barcode: code });
+  });
   if (!S.cat) refreshCatalogue().then(draw);
 }
 async function itemModal(p) {
@@ -849,20 +894,30 @@ function fieldsForItem(p) {
   <label>Category</label><select id="f_cat">${!p ? '<option value="">Choose</option>' : ''}${cats.map(c => `<option ${p?.k === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}${p && !cats.includes(p.k) ? `<option selected>${esc(p.k)}</option>` : ''}</select>
   <div class="row"><div class="grow"><label>Selling price ₹ (GST included)</label><input id="f_price" inputmode="decimal" value="${p?.p || ''}"></div><div class="grow"><label>GST %</label><select id="f_gst">${cfg.gstRates.map(g => `<option ${(p ? p.g : 18) === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div></div>
   <div class="mute small">Check the supplier bill: many toys carry 5% GST, most other items 18%.</div>
-  ${v11() ? `<div class="row"><div class="grow"><label>Rack / column</label><input id="f_rack" value="${esc(p?.rk || '')}" placeholder="e.g. R2C3" maxlength="20"></div><div class="grow"><label>HSN code</label><input id="f_hsn" inputmode="numeric" value="${esc(p?.hs || '')}" placeholder="4-8 digits" maxlength="8"></div></div>${photoField(p)}` : ''}`;
+  ${v11() ? `<div class="row"><div class="grow"><label>Rack / column</label><input id="f_rack" value="${esc(p?.rk || '')}" placeholder="e.g. R2C3" maxlength="20"></div><div class="grow"><label>HSN code</label><input id="f_hsn" inputmode="numeric" value="${esc(p?.hs || '')}" placeholder="4-8 digits" maxlength="8"></div></div>
+  ${S.config.version >= '1.5' ? `<label>Barcode on the box (optional)</label><div class="row"><input id="f_bar" value="${esc(p?.b || p?.barcode || '')}" placeholder="scan or type" autocapitalize="characters"><button class="btn ghost" type="button" id="f_barScan">Scan</button></div>` : ''}${photoField(p?.c ? p : null)}` : ''}`;
 }
-async function newItemModal() {
+function wireBar(el) {
+  $('#f_barScan', el)?.addEventListener('click', async () => {
+    const c = await scanOnce('Scan the box barcode'); if (!c) return;
+    const other = barMap()[c.toUpperCase()];
+    if (other) toast('Careful: this barcode is already on ' + other.c + ' - ' + other.n.slice(0, 30), 'bad');
+    $('#f_bar', el).value = c;
+  });
+}
+async function newItemModal(pre) {
   let ph;
-  const r = await modal(`<h2 style="margin-top:0">New item</h2>${fieldsForItem(null)}
+  const r = await modal(`<h2 style="margin-top:0">New item</h2><div class="mute small">The product code (MN…) is given automatically.</div>${fieldsForItem(pre ? { barcode: pre.barcode, g: 18 } : null)}
     <div class="row"><div class="grow"><label>Opening stock</label><input id="f_open" inputmode="numeric" value="0"></div><div class="grow"><label>Supplier</label><input id="f_sup"></div></div>
     <label>Notes (optional)</label><input id="f_notes"><div id="fe"></div>
     <div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn ok grow" id="fs">Add item</button></div>`, {
     onMount: (el, close) => {
-      ph = wirePhoto(el);
+      ph = wirePhoto(el); wireBar(el);
       $('#fs', el).addEventListener('click', async e => {
         const b = e.target, show = m => $('#fe', el).innerHTML = `<div class="err">${esc(m)}</div>`;
         const body = { name: $('#f_name', el).value, category: $('#f_cat', el).value, price: $('#f_price', el).value, gst: $('#f_gst', el).value, opening: $('#f_open', el).value, supplier: $('#f_sup', el).value, notes: $('#f_notes', el).value };
         if ($('#f_rack', el)) { body.rack = $('#f_rack', el).value; body.hsn = $('#f_hsn', el).value; if (ph.data) body.photo = ph.data; }
+        if ($('#f_bar', el)?.value.trim()) body.barcode = $('#f_bar', el).value.trim();
         if (body.name.trim().length < 3) return show('Enter the product name.'); if (!body.category) return show('Choose a category.'); if (!(Number(body.price) > 0)) return show('Enter the selling price.');
         b.disabled = true; b.textContent = 'Saving...';
         try {
@@ -884,7 +939,7 @@ async function editItemModal(p) {
     <label>Reason for this change (required)</label><input id="f_why" placeholder="e.g. supplier price rise, shelf count"><div id="fe"></div>
     <div class="row" style="margin-top:14px"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn pri grow" id="fs">Save change</button></div>`, {
     onMount: (el, close) => {
-      ph = wirePhoto(el);
+      ph = wirePhoto(el); wireBar(el);
       $('#fs', el).addEventListener('click', async e => {
         const b = e.target, show = m => $('#fe', el).innerHTML = `<div class="err">${esc(m)}</div>`;
         const body = { code: p.c, reason: $('#f_why', el).value };
@@ -894,6 +949,7 @@ async function editItemModal(p) {
           const rk = $('#f_rack', el).value.trim(), hs = $('#f_hsn', el).value.trim();
           if (rk !== (p.rk || '')) body.rack = rk; if (hs !== (p.hs || '')) body.hsn = hs; if (ph.data) body.photo = ph.data;
           const dt = $('#f_det', el)?.value.trim(); if (dt != null && dt !== (p.d || '')) body.details = dt;
+          const bc = $('#f_bar', el)?.value.trim().toUpperCase(); if (bc != null && bc !== (p.b || '')) body.barcode = bc;
           const cnt = $('#f_cnt', el)?.value.trim(); if (cnt) { if (!/^\d+$/.test(cnt)) return show('Counted stock must be a whole number.'); if (+cnt !== st) body.count = +cnt; }
         }
         if (body.reason.trim().length < 3) return show('Write the reason.'); if (Object.keys(body).length < 3) return show('Nothing was changed.');
@@ -996,9 +1052,9 @@ const shiftDate = (d, n) => new Date(new Date(d + 'T12:00:00Z').getTime() + n * 
 const diffHtml = v => v == null ? '<span class="mute">not counted</span>' : Math.abs(v) < 0.5 ? '<b class="ok-t">✓ matches</b>' : v < 0 ? `<b class="bad-t">${money(-v)} short</b>` : `<b class="warn">${money(v)} extra</b>`;
 async function screenOwner() {
   ownerDate = ownerDate || todayStr();
-  $('#view').innerHTML = `<div class="seg" id="ov"><button data-v="day" class="${ownerView === 'day' ? 'on' : ''}">Day</button><button data-v="month" class="${ownerView === 'month' ? 'on' : ''}">Month</button></div><div id="ob" style="margin-top:10px"><div class="empty">Loading...</div></div>`;
+  $('#view').innerHTML = `<div class="seg" id="ov"><button data-v="day" class="${ownerView === 'day' ? 'on' : ''}">Day</button><button data-v="month" class="${ownerView === 'month' ? 'on' : ''}">Month</button>${S.config.version >= '1.5' ? `<button data-v="stock" class="${ownerView === 'stock' ? 'on' : ''}">Stock</button>` : ''}</div><div id="ob" style="margin-top:10px"><div class="empty">Loading...</div></div>`;
   $$('#ov button').forEach(b => b.onclick = () => { ownerView = b.dataset.v; screenOwner(); });
-  try { ownerView === 'day' ? await ownerDayView() : await ownerMonthView(); } catch (e) { $('#ob').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  try { ownerView === 'day' ? await ownerDayView() : ownerView === 'stock' ? await ownerStockView() : await ownerMonthView(); } catch (e) { $('#ob').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 const modeIcon = m => /cash/i.test(m) ? '💵' : /upi|gpay|phonepe|paytm/i.test(m) ? '📱' : /card/i.test(m) ? '💳' : /credit/i.test(m) ? '📒' : '•';
 async function ownerDayView() {
@@ -1023,6 +1079,46 @@ async function ownerDayView() {
   $('#dd').onchange = e => { if (e.target.value) { ownerDate = e.target.value; screenOwner(); } };
   $('#dp').onclick = () => { ownerDate = shiftDate(ownerDate, -1); screenOwner(); };
   $('#dn').onclick = () => { ownerDate = shiftDate(ownerDate, 1); screenOwner(); };
+}
+async function ownerStockView() {
+  const a = await call('owner_stock'); if (S.tab !== 'owner' || ownerView !== 'stock') return;
+  const bySup = {}; a.toOrder.forEach(x => (bySup[x.sup || 'No supplier'] = bySup[x.sup || 'No supplier'] || []).push(x));
+  $('#ob').innerHTML = `<div class="kpis"><div class="kpi k2"><small>No price</small><b>${a.noPrice.length}</b></div><div class="kpi k1"><small>To order</small><b>${a.toOrder.length}</b></div><div class="kpi k4"><small>Out of stock</small><b>${a.outOfStock}</b></div></div>
+    <button class="btn pri block" id="sme" style="margin-top:10px">✉️ Email this list to me</button>
+    <div class="mute small" style="margin-top:4px">The same list is added to the day report email every evening.</div>
+    ${a.noPrice.length ? `<h2>No selling price (cannot be billed)</h2><div class="card">${a.noPrice.map(x => `<div class="it" data-c="${esc(x.c)}"><div class="grow"><div class="nm">${esc(x.n)}</div><div class="cd">${esc(x.c)}${x.s ? ' · ' + esc(x.s) : ''}</div></div><span class="pill out">set price</span></div>`).join('')}</div>` : ''}
+    <h2>To order</h2>${a.toOrder.length ? Object.keys(bySup).sort().map(sp => `<div class="card"><b>${esc(sp)}</b>${bySup[sp].map(x => `<div class="it" data-c="${esc(x.c)}"><div class="grow"><div class="nm">${esc(x.n)}</div><div class="cd">${esc(x.c)} · reorder at ${x.reorder}</div></div><span class="pill ${x.stock <= 0 ? 'out' : 'low'}">${x.stock} left</span></div>`).join('')}</div>`).join('') : '<div class="card"><div class="empty">Nothing to order. 👍</div></div>'}`;
+  $$('#ob .it').forEach(el => el.addEventListener('click', () => { const p = prodMap()[el.dataset.c.toUpperCase()]; p ? editItemModal(p) : toast('Pull to refresh the list.'); }));
+  $('#sme').onclick = busyBtn($('#sme'), async () => { try { const r = await call('owner_stock_mail'); toast('Sent to ' + r.sent, 'ok'); } catch (e) { fail(e); } });
+}
+/** Owner: read a sales sheet (date, product code, amount, mode) and add the bills on their real dates. */
+async function salesImportFlow(file) {
+  await loadScript('vendor/xlsx.mini.min.js');
+  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true }), rows = [];
+  wb.SheetNames.forEach(sn => {
+    const a = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '', raw: true });
+    let cols = null;
+    a.forEach((r, i) => {
+      const low = r.map(v => String(v).trim().toLowerCase());
+      if (low.some(v => /^date/.test(v)) && low.some(v => /product|code/.test(v))) { cols = { d: low.findIndex(v => /^date/.test(v)), c: low.findIndex(v => /product|code/.test(v)), a: low.findIndex(v => /amount|price/.test(v)), m: low.findIndex(v => /^mode/.test(v)), q: low.findIndex(v => /^qty|quantity/.test(v)) }; return; }
+      if (!cols) return;
+      const dv = r[cols.d], code = String(r[cols.c] ?? '').trim(), amt = Number(r[cols.a]);
+      if (!code || !(amt > 0) || /^total|^cash$|^g ?pay$/i.test(code)) return;
+      const d = dv instanceof Date ? new Date(dv.getTime() - dv.getTimezoneOffset() * 6e4).toISOString().slice(0, 10) : /^\d{4}-\d{2}-\d{2}/.test(String(dv)) ? String(dv).slice(0, 10) : '';
+      rows.push({ date: d, code, amt, mode: cols.m >= 0 ? r[cols.m] : '', qty: cols.q >= 0 ? r[cols.q] : '', ref: sn.replace(/\s+/g, '') + '-r' + (i + 1) });
+    });
+  });
+  if (!rows.length) return toast('No sales rows found. The sheet needs columns DATE, PRODUCT NO (or CODE), AMOUNT and MODE.', 'bad');
+  const src = file.name.replace(/\.[^.]+$/, '').slice(0, 40), d = await call('sales_import', { rows, source: src, dry: true });
+  const days = Object.keys(d.byDay).sort();
+  const ok = await modal(`<h2 style="margin-top:0">Add paper sales</h2><p>${d.toAdd} sale(s) to add, total <b>${money(d.total)}</b>${d.already ? `, ${d.already} already added before (skipped)` : ''}.</p>
+    ${days.length ? `<table class="small">${days.map(x => `<tr><td>${esc(x)}</td><td class="right">${d.byDay[x]} sale(s)</td></tr>`).join('')}</table>` : ''}
+    ${d.skipped.length ? `<details><summary>${d.skipped.length} row(s) skipped</summary>${d.skipped.map(x => `<div class="small">${esc(x.code || '')} ${esc(x.why)}</div>`).join('')}</details>` : ''}
+    <p class="mute small">Each row becomes one bill on its own date (numbers MNyymmdd-501…). The same file can never be added twice.</p>
+    <div class="row"><button class="btn ghost grow" data-close="null">Cancel</button><button class="btn ok grow" data-close="go" ${d.toAdd ? '' : 'disabled'}>Add ${d.toAdd} sale(s)</button></div>`);
+  if (ok !== 'go') return;
+  const r = await call('sales_import', { rows, source: src });
+  toast(`Added ${r.toAdd} sale(s), ${money(r.total)}.`, 'ok'); refreshStock();
 }
 let ownerMonth = '';
 async function ownerMonthView() {
@@ -1050,6 +1146,27 @@ function screenAdmin() {
   ({ users: adminUsers, products: adminProducts, checks: adminChecks, audit: adminAudit, rules: adminRules }[adminTab])();
 }
 /** Reads the supplier Excel list: every sheet that has a "Code" header row. Supplier = sheet name. */
+function nextFreeCode() { let m = 0; (S.cat?.products || []).forEach(p => { const x = /^MN(\d+)$/i.exec(p.c); if (x) m = Math.max(m, +x[1]); }); return 'MN' + String(m + 1).padStart(3, '0'); }
+async function downloadProducts() {
+  await refreshCatalogue(true); await refreshStock();
+  await loadScript('vendor/xlsx.mini.min.js');
+  const head = ['Code', 'Description', 'Category', 'Selling price', 'GST %', 'Stock now', 'Rack', 'HSN', 'Barcode', 'Supplier'];
+  const prods = (S.cat?.products || []).filter(p => !p.x).slice().sort((a, b) => (parseInt(a.c.slice(2)) || 0) - (parseInt(b.c.slice(2)) || 0));
+  const rows = prods.map(p => [p.c, p.n, p.k || '', p.p || '', p.g, stockOf(p.c) ?? '', p.rk || '', p.hs || '', p.b || '', p.s || '']);
+  rows.push([]); rows.push(['', 'NEW ITEMS: type below. Leave Code empty, the app gives ' + nextFreeCode() + ' onwards.']);
+  for (let i = 0; i < 30; i++) rows.push(['', '', '', '', 18]);
+  const ws = XLSX.utils.aoa_to_sheet([head].concat(rows));
+  ws['!cols'] = [{ wch: 9 }, { wch: 55 }, { wch: 18 }, { wch: 12 }, { wch: 7 }, { wch: 10 }, { wch: 9 }, { wch: 10 }, { wch: 16 }, { wch: 18 }];
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Products');
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }), name = 'MetroNexora_products_' + todayStr() + '.xlsx';
+  const blob = new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  if (window.MNNative && !window.MNNative.shareFile) { const r = await call('product_list_mail'); toast('Product list emailed to ' + r.sent + '. Open it in Excel.', 'ok'); return; }
+  if (window.MNNative?.shareFile) { const b64 = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); }); if (window.MNNative.shareFile(b64, name, blob.type) === 'ok') return; }
+  const f = new File([blob], name, { type: blob.type });
+  if (/Android|iPhone|iPad/i.test(navigator.userAgent) && navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  toast('Downloaded ' + name, 'ok');
+}
 function parseBook(wb) {
   const out = [];
   wb.SheetNames.forEach(name => {
@@ -1057,17 +1174,19 @@ function parseBook(wb) {
     let h = -1; for (let r = 0; r < Math.min(8, a.length); r++) if (a[r].some(v => String(v).trim().toLowerCase() === 'code')) { h = r; break; }
     if (h < 0) return;
     const hd = a[h].map(v => String(v).trim().toLowerCase()), col = (...ks) => hd.findIndex(x => ks.some(k => x.startsWith(k)));
-    const ci = col('code'), di = col('description', 'product', 'item', 'name'), si = col('stock'), pi = col('selling', 'price', 'rate'), ri = col('rack'), hi = col('hsn');
+    const ci = col('code'), di = col('description', 'product', 'item', 'name'), si = col('stock'), pi = col('selling', 'price', 'rate'), ri = col('rack'), hi = col('hsn'), bi = col('barcode', 'ean'), ui = col('supplier');
     if (ci < 0 || pi < 0) return;
     for (let r = h + 1; r < a.length; r++) {
-      const row = a[r], c = String(row[ci] ?? '').trim(); if (!c) continue;
-      out.push({ c, n: String(row[di] ?? '').split('\n')[0].replace(/\s+/g, ' ').trim(), p: Number(String(row[pi]).replace(/[₹,\s]/g, '')) || 0, stk: si >= 0 && row[si] !== '' && row[si] != null ? Number(row[si]) : '', rk: ri >= 0 ? String(row[ri]).trim() : '', hs: hi >= 0 ? String(row[hi]).trim() : '', sup: name.trim().replace(/\s*\(\d+\)$/, '') });
+      const row = a[r], c = String(row[ci] ?? '').trim(), nm = di >= 0 ? String(row[di] ?? '').split('\n')[0].replace(/\s+/g, ' ').trim() : '';
+      if (!c && !nm) continue;
+      if (!c && /^(note|new items|leave)/i.test(nm)) continue;
+      out.push({ c, n: nm, p: Number(String(row[pi]).replace(/[₹,\s]/g, '')) || 0, stk: si >= 0 && row[si] !== '' && row[si] != null ? Number(row[si]) : '', rk: ri >= 0 ? String(row[ri]).trim() : '', hs: hi >= 0 ? String(row[hi]).trim() : '', bc: bi >= 0 ? String(row[bi] ?? '').trim() : '', sup: ui >= 0 && String(row[ui] ?? '').trim() ? String(row[ui]).trim() : name.trim().replace(/\s*\(\d+\)$/, '') });
     }
   });
   // The same code can appear on two sheets (e.g. "JSS" and a copy "JSS (2)"): merge them, filling blanks from the other copy.
   const by = new Map();
-  out.forEach(r => {
-    const k = r.c.toUpperCase().replace(/\s+/g, ''), o = by.get(k);
+  out.forEach((r, i) => {
+    const k = r.c ? r.c.toUpperCase().replace(/\s+/g, '') : '#new' + i, o = by.get(k);
     if (!o) { by.set(k, r); return; }
     if (!o.p && r.p) o.p = r.p; if (o.stk === '' && r.stk !== '') o.stk = r.stk; if (!o.n && r.n) o.n = r.n; if (!o.rk && r.rk) o.rk = r.rk; if (!o.hs && r.hs) o.hs = r.hs;
   });
@@ -1076,15 +1195,19 @@ function parseBook(wb) {
 async function adminProducts() {
   const box = $('#ab');
   if (!v11()) { box.innerHTML = '<div class="note">Update the server (Code.gs version 1.1) to use the list import.</div>'; return; }
-  box.innerHTML = `<div class="card"><h2 style="margin-top:0">Update products from the supplier Excel list</h2>
+  box.innerHTML = `<div class="card"><h2 style="margin-top:0">1. Download the product list</h2>
+    <p class="mute small">All products with code, description, category, price, GST, stock now, rack, HSN, barcode and supplier, as an Excel file. Change prices or details in it, and <b>type new products at the bottom with the Code left empty</b>: they get the next codes automatically (${esc(nextFreeCode())} onwards).</p>
+    <button class="btn ghost block" id="xdl">⬇ Download product list (Excel)</button></div>
+    <div class="card"><h2 style="margin-top:0">2. Upload the list (or a supplier list)</h2>
     <p class="mute small">Choose the product list file (.xlsx). Every sheet with a <b>Code</b> column is read: code, description, stock, selling price, rack, HSN. You see a preview first; nothing changes until you press Apply. Products not in the file are left alone. Nothing is deleted.</p>
     <label class="btn pri block" style="text-align:center;color:#fff;margin:0">Choose Excel file<input type="file" id="xf" accept=".xlsx,.xls,.csv" hidden></label></div><div id="xp"></div>
     <div class="note">Day-to-day changes (one price, a new photo, a shelf count) are quicker in <b>Items › tap the item › Edit</b>.</div>`;
   let rows = null;
+  $('#xdl').addEventListener('click', busyBtn($('#xdl'), async () => { try { await downloadProducts(); } catch (e) { fail(e); } }));
   const preview = async () => {
     const out = $('#xp'); out.innerHTML = '<div class="empty">Comparing with the product list...</div>';
     try {
-      const d = await call('product_import', { rows, dry: true, names: $('#xn')?.checked });
+      const d = await call('product_import', { rows, dry: true, names: $('#xn')?.checked, dupNames: $('#xdn')?.checked });
       const tbl = (head, body) => `<div style="overflow-x:auto"><table class="small"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${body}</table></div>`;
       const f = v => v === '' || v == null ? '-' : esc(v);
       out.innerHTML = `<div class="card"><h2 style="margin-top:0">Preview</h2>
@@ -1094,13 +1217,14 @@ async function adminProducts() {
         ${d.counts ? `<details><summary><b>Stock in the file differs from the app (${d.counts})</b></summary>${tbl(['Code', 'Item', 'App', 'File'], d.countList.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.n.slice(0, 40))}</td><td>${x.from}</td><td>${x.to}${x.ok ? '' : ' <span class="warn">too low</span>'}</td></tr>`).join(''))}</details>` : ''}
         ${d.skipped.length ? `<details><summary><b>Skipped (${d.skipped.length})</b></summary>${d.skipped.map(x => `<div class="small">${esc(x.c)}: ${esc(x.why)}</div>`).join('')}</details>` : ''}
         <label style="display:flex;gap:8px;align-items:center;color:inherit"><input id="xn" type="checkbox" style="width:auto;min-height:0" ${$('#xn')?.checked ? 'checked' : ''}> Also replace product names with the file's descriptions</label>
+        <label style="display:flex;gap:8px;align-items:center;color:inherit"><input id="xdn" type="checkbox" style="width:auto;min-height:0" ${$('#xdn')?.checked ? 'checked' : ''}> Allow new items with the same name as an existing one</label>
         <label style="display:flex;gap:8px;align-items:flex-start;color:inherit"><input id="xs" type="checkbox" style="width:auto;min-height:0;margin-top:3px"> Also set stock to the counts in the file. Only tick this if the file's Stock Qty is a fresh shelf count.</label>
         <button class="btn ok block" id="xa" style="margin-top:12px" ${d.changes + d.adds + d.counts ? '' : 'disabled'}>Apply to the product list</button></div>`;
-      $('#xn').addEventListener('change', preview);
+      $('#xn').addEventListener('change', preview); $('#xdn').addEventListener('change', preview);
       const xa = $('#xa'); xa.addEventListener('click', busyBtn(xa, async () => {
         if (!await askYes('Apply the list?', `${d.changes} change(s), ${d.adds} new item(s)${$('#xs').checked ? `, ${d.counts} stock correction(s)` : ''}. Every change is recorded in the audit with your name.`, 'Apply')) return;
         try {
-          const r = await call('product_import', { rows, names: $('#xn').checked, stock: $('#xs').checked });
+          const r = await call('product_import', { rows, names: $('#xn').checked, stock: $('#xs').checked, dupNames: $('#xdn').checked });
           toast(`Done: ${r.changes} changed, ${r.adds} added${r.stockApplied ? ', ' + r.stockApplied + ' stock corrected' : ''}.`, 'ok');
           await refreshCatalogue(true); refreshStock(); $('#xp').innerHTML = '<div class="note">Product list updated. Open Items to see the photos and prices.</div>';
         } catch (e) { fail(e); }
@@ -1186,13 +1310,14 @@ async function adminRules() {
   const box = $('#ab'); box.innerHTML = '<div class="empty">Loading...</div>';
   try {
     const t = await call('settings_get');
-    box.innerHTML = `${isOwner() && S.config.version >= '1.4' ? `<div class="card" style="border:1.5px solid var(--red)"><h2 style="margin-top:0">Start fresh (clear test data)</h2><p class="mute small">Deletes <b>all bills, payments, cash in/out and the day book</b>, and restarts bill numbers. Products, stock opening, users and the Audit log stay. A full backup copy of the workbook is saved to Drive first. Use this once, before the shop goes live.</p><label>Type <b>DELETE ALL</b> to confirm</label><div class="row"><input id="rz" autocapitalize="characters"><button class="btn bad" id="rzb">Clear test data</button></div></div>` : ''}${v11() ? `<div class="card"><h2 style="margin-top:0">Payment QR (UPI)</h2><p class="mute small">The bill screen shows a QR with the exact amount when GPay / UPI is chosen. Use the shop's UPI ID (from GPay / PhonePe / bank app), like <b>metronexora@okaxis</b>.</p>
+    box.innerHTML = `${isOwner() && S.config.version >= '1.5' ? `<div class="card"><h2 style="margin-top:0">Add paper / Excel sales</h2><p class="mute small">For days billed on paper or in Excel. Choose the sheet with columns <b>DATE, PRODUCT NO (or CODE), AMOUNT, MODE</b>. You see a preview first, and the same sheet can't be added twice.</p><label class="btn pri block" style="text-align:center;color:#fff;margin:0">Choose sales Excel<input type="file" id="sif" accept=".xlsx,.xls" hidden></label></div>` : ''}${isOwner() && S.config.version >= '1.4' ? `<div class="card" style="border:1.5px solid var(--red)"><h2 style="margin-top:0">Start fresh (clear test data)</h2><p class="mute small">Deletes <b>all bills, payments, cash in/out and the day book</b>, and restarts bill numbers. Products, stock opening, users and the Audit log stay. A full backup copy of the workbook is saved to Drive first. Use this once, before the shop goes live.</p><label>Type <b>DELETE ALL</b> to confirm</label><div class="row"><input id="rz" autocapitalize="characters"><button class="btn bad" id="rzb">Clear test data</button></div></div>` : ''}${v11() ? `<div class="card"><h2 style="margin-top:0">Payment QR (UPI)</h2><p class="mute small">The bill screen shows a QR with the exact amount when GPay / UPI is chosen. Use the shop's UPI ID (from GPay / PhonePe / bank app), like <b>metronexora@okaxis</b>.</p>
       <label>Shop UPI ID</label><input id="ui" value="${esc(t.upiId || '')}" placeholder="name@bank" autocapitalize="none"><label>Name shown on the payment</label><input id="un2" value="${esc(t.upiName || S.config.shop || '')}" maxlength="40">
       <div class="row" style="margin-top:12px"><button class="btn pri grow" id="usv">Save UPI</button><button class="btn ghost grow" id="utest">Test QR ₹1</button></div></div>` : ''}
     <div class="card"><h2 style="margin-top:0">Backup</h2><p class="mute small">A full copy of the workbook is saved to Drive every night at 2 am (last ${t.backupsKeep} kept). Press to make one right now.</p><button class="btn ok block" id="bk">Back up now</button></div>
     <div class="card"><h2 style="margin-top:0">Billing rules</h2><label>Most discount staff can give (%) - also applies to combos and round-off</label><input id="md" inputmode="numeric" value="${t.maxDisc}"><label>Ask to confirm when a bill is above (₹)</label><input id="bb" inputmode="numeric" value="${t.bigBill}"><button class="btn pri block" id="sv" style="margin-top:12px">Save rules</button></div>`;
     const bk = $('#bk'); bk.addEventListener('click', busyBtn(bk, async () => { try { const r = await call('backup_now'); toast('Saved: ' + r.name, 'ok'); } catch (e) { fail(e); } }));
     const sv = $('#sv'); sv.addEventListener('click', busyBtn(sv, async () => { try { await call('settings_set', { maxDisc: $('#md').value, bigBill: $('#bb').value }); S.config.maxDisc = Number($('#md').value); toast('Rules saved.', 'ok'); } catch (e) { fail(e); } }));
+    $('#sif')?.addEventListener('change', async e => { const f = e.target.files?.[0]; if (!f) return; try { await salesImportFlow(f); } catch (err) { fail(err); } e.target.value = ''; });
     const rzb = $('#rzb'); rzb?.addEventListener('click', busyBtn(rzb, async () => { const v = $('#rz').value.trim().toUpperCase(); if (v !== 'DELETE ALL') return toast('Type DELETE ALL to confirm.', 'bad'); if (!await askYes('Clear all test data?', 'All bills, payments, cash in/out and the day book will be removed. A backup copy is saved to Drive first. This cannot be undone from the app.', 'Yes, clear everything')) return; try { const r = await call('test_reset', { confirm: v }); S.day = null; toast(`Cleared ${r.cleared} bill lines. Backup: ${r.backup}`, 'ok'); refreshStock(); adminRules(); } catch (e) { fail(e); } }));
     const usv = $('#usv'); usv?.addEventListener('click', busyBtn(usv, async () => { try { const r = await call('settings_set', { upiId: $('#ui').value.trim(), upiName: $('#un2').value.trim() }); S.config.upiId = r.upiId; S.config.upiName = r.upiName || S.config.shop; store.set('mn.sess', { token, user: S.user, config: S.config }); toast('UPI saved. The QR now shows on the bill screen.', 'ok'); } catch (e) { fail(e); } }));
     $('#utest')?.addEventListener('click', () => { if (!S.config.upiId) return toast('Save the UPI ID first.', 'bad'); qrModal(100); });
@@ -1209,12 +1334,29 @@ $('#userBtn').addEventListener('click', async () => {
 const setOnline = () => { $('#offline').hidden = navigator.onLine; };
 addEventListener('online', setOnline); addEventListener('offline', setOnline); setOnline();
 if (DEMO) $('#demoTag').hidden = false;
-if ('serviceWorker' in navigator && !DEMO && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator && !DEMO && location.protocol === 'https:') {
+  const hadCtl = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => { }); });
+  }).catch(() => { });
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtl && !reloaded) { reloaded = true; location.reload(); } });   // the bill in progress is saved on the phone
+}
+const APP_VER = '1.5';
 (async () => {
-  const sess = store.get('mn.sess', null);
-  if (sess && !DEMO) {
-    token = sess.token; S.user = sess.user; S.config = sess.config;
-    try { const d = await call('me'); S.user = d.user; S.config = d.config; await start({ token, user: d.user, config: d.config }); return; } catch (e) { token = null; }
+  const sess = store.get('mn.sess', null), seen = store.get('mn.appver', '');
+  if (seen && seen !== APP_VER) setTimeout(() => toast('App updated to version ' + APP_VER + '.', 'ok'), 800);
+  store.set('mn.appver', APP_VER);
+  if (sess && sess.token && !DEMO) {
+    token = sess.token;
+    await start({ token, user: sess.user, config: sess.config });   // open at once from this phone's saved session
+    call('me').then(d => {                                          // then refresh role and settings from the server
+      const roleChanged = d.user.role !== S.user.role;
+      S.user = d.user; S.config = d.config; store.set('mn.sess', { token, user: d.user, config: d.config });
+      $('#userBtn').textContent = S.user.name.split(' ')[0] + ' · ' + S.user.role;
+      if (roleChanged) { buildTabs(); go(S.tab); }
+    }).catch(() => { /* AUTH already sends the user to sign in */ });
+    return;
   }
   showLogin('');
 })();

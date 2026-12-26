@@ -111,3 +111,4 @@ textarea{width:100%;font:inherit;padding:10px;border:1.5px solid var(--line,#d8d
 .steps{padding-left:20px;line-height:1.7}.steps li{margin:4px 0}.kbd{display:inline-block;border:1px solid #ccd;border-radius:6px;padding:0 6px;font-size:13px}
 .ok-t{color:var(--green,#1e9e6a)}.bad-t{color:var(--red,#c0392b)}
 .lbadge{background:#fff;border-radius:8px;padding:3px 5px;display:inline-flex;line-height:0}.lbadge img{height:24px;width:auto}.brand b{white-space:nowrap;font-size:15px}
+.foot.payfoot{position:static;box-shadow:none;margin-top:10px;border-radius:14px;border:1px solid var(--line)}
