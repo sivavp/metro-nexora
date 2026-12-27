@@ -1167,6 +1167,27 @@ async function downloadProducts() {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
   toast('Downloaded ' + name, 'ok');
 }
+/** Same item? Compares the words of two names (model numbers count). */
+function sameItem(a, b) {
+  const w = x => new Set(String(x).toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter(t => t.length >= 2 || /\d/.test(t)));
+  const A = w(a), B = w(b); if (!A.size || !B.size) return true;
+  let k = 0; A.forEach(t => { if (B.has(t)) k++; });
+  return k / Math.min(A.size, B.size) >= 0.34;
+}
+/** A code in the file that the app already uses for a different product gets the next free MN number,
+ *  so nothing is overwritten. The same product under a new code is reported as a possible repeat. */
+function fixClashes(rows) {
+  const pm = prodMap(), used = new Set(Object.keys(pm)), moved = [], repeats = [];
+  rows.forEach(r => { if (r.c) used.add(r.c.toUpperCase().replace(/\s+/g, '')); });
+  let top = 0; used.forEach(c => { const m = /^MN(\d+)$/.exec(c); if (m) top = Math.max(top, +m[1]); });
+  const byName = {}; Object.values(pm).forEach(p => { byName[p.n.toLowerCase().replace(/\s+/g, ' ').trim()] = p; });
+  rows.forEach(r => {
+    const k = String(r.c || '').toUpperCase().replace(/\s+/g, ''), p = pm[k];
+    if (p && r.n && !sameItem(p.n, r.n)) { top++; const nc = 'MN' + String(top).padStart(3, '0'); moved.push({ from: k, to: nc, file: r.n, app: p.n }); r.c = nc; return; }
+    if (!p && r.n) { const q = byName[r.n.toLowerCase().replace(/\s+/g, ' ').trim()]; if (q) repeats.push({ c: k || '(no code)', n: r.n, same: q.c }); }
+  });
+  return { moved, repeats };
+}
 function parseBook(wb) {
   const out = [];
   wb.SheetNames.forEach(name => {
@@ -1202,7 +1223,7 @@ async function adminProducts() {
     <p class="mute small">Choose the product list file (.xlsx). Every sheet with a <b>Code</b> column is read: code, description, stock, selling price, rack, HSN. You see a preview first; nothing changes until you press Apply. Products not in the file are left alone. Nothing is deleted.</p>
     <label class="btn pri block" style="text-align:center;color:#fff;margin:0">Choose Excel file<input type="file" id="xf" accept=".xlsx,.xls,.csv" hidden></label></div><div id="xp"></div>
     <div class="note">Day-to-day changes (one price, a new photo, a shelf count) are quicker in <b>Items › tap the item › Edit</b>.</div>`;
-  let rows = null;
+  let rows = null, clash = { moved: [], repeats: [] };
   $('#xdl').addEventListener('click', busyBtn($('#xdl'), async () => { try { await downloadProducts(); } catch (e) { fail(e); } }));
   const preview = async () => {
     const out = $('#xp'); out.innerHTML = '<div class="empty">Comparing with the product list...</div>';
@@ -1212,6 +1233,8 @@ async function adminProducts() {
       const f = v => v === '' || v == null ? '-' : esc(v);
       out.innerHTML = `<div class="card"><h2 style="margin-top:0">Preview</h2>
         <div class="kpis"><div class="kpi k4"><small>Changes</small><b>${d.changes}</b></div><div class="kpi k1"><small>New items</small><b>${d.adds}</b></div><div class="kpi k3"><small>Stock differs</small><b>${d.counts}</b></div><div class="kpi k2"><small>Skipped</small><b>${d.skipped.length}</b></div></div>
+        ${clash.moved.length ? `<div class="note"><b>${clash.moved.length} code(s) in the file are already used in the app for a different product.</b> They are added with the next free numbers instead, so nothing is overwritten:${tbl(['File code', 'In the file', 'Already in the app', 'New code'], clash.moved.map(m => `<tr><td>${esc(m.from)}</td><td>${esc(m.file.slice(0, 34))}</td><td>${esc(m.app.slice(0, 34))}</td><td><b>${esc(m.to)}</b></td></tr>`).join(''))}</div>` : ''}
+        ${clash.repeats.length ? `<div class="note"><b>Possible repeats:</b> ${clash.repeats.map(x => `${esc(x.c)} "${esc(x.n.slice(0, 30))}" has the same name as ${esc(x.same)}`).join('; ')}.</div>` : ''}
         ${d.changes ? `<details open><summary><b>Price, rack, HSN, photo changes (${d.changes})</b></summary>${tbl(['Code', 'Item', 'What changes'], d.changeList.map(c => `<tr><td>${esc(c.c)}</td><td>${esc(c.n.slice(0, 40))}</td><td>${Object.keys(c.ch).map(k => `${k}: ${f(c.ch[k][0])} → <b>${f(c.ch[k][1])}</b>`).join('<br>')}</td></tr>`).join(''))}</details>` : ''}
         ${d.adds ? `<details open><summary><b>New items (${d.adds})</b> · category is a best guess, fix it later in Items</summary>${tbl(['Code', 'Name', 'Price', 'Stock', 'Category'], d.addList.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.n.slice(0, 40))}</td><td>${money(x.p)}</td><td>${x.stk}</td><td>${esc(x.k)}</td></tr>`).join(''))}</details>` : ''}
         ${d.counts ? `<details><summary><b>Stock in the file differs from the app (${d.counts})</b></summary>${tbl(['Code', 'Item', 'App', 'File'], d.countList.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.n.slice(0, 40))}</td><td>${x.from}</td><td>${x.to}${x.ok ? '' : ' <span class="warn">too low</span>'}</td></tr>`).join(''))}</details>` : ''}
@@ -1238,6 +1261,7 @@ async function adminProducts() {
       await loadScript('vendor/xlsx.mini.min.js');
       const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
       rows = parseBook(wb);
+      clash = fixClashes(rows);
       if (!rows.length) { $('#xp').innerHTML = '<div class="err">No sheet with a "Code" column and a price column was found.</div>'; return; }
       // photos already on the website (img/p/<code>.jpg) are linked automatically
       let have = new Set(); try { have = new Set(await (await fetch(SITE + 'img/p/index.json', { cache: 'no-cache' })).json()); } catch { }
@@ -1342,7 +1366,7 @@ if ('serviceWorker' in navigator && !DEMO && location.protocol === 'https:') {
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtl && !reloaded) { reloaded = true; location.reload(); } });   // the bill in progress is saved on the phone
 }
-const APP_VER = '1.5.1';
+const APP_VER = '1.5.2';
 /* Update check: version.json on the website names the newest version. Checked when the app opens,
  * every time it comes back to the front, and every 5 minutes. A newer one reloads the app at once
  * (the bill in progress is kept on the phone), so nobody has to log out or reinstall. */
@@ -1363,7 +1387,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 addEventListener('focus', () => checkVersion());
 setInterval(() => { if (document.visibilityState === 'visible') checkVersion(true); }, 300000);
 setTimeout(() => checkVersion(), 1500);
-const WHATS_NEW = ['Billing in 2 steps: add items first, then tap <b>Payment ›</b>. The item list is never hidden.', 'Opens much faster.', 'Product codes are given automatically. Scan a box barcode in Items to add or edit a product.', 'Admin › Products: download the product list to Excel, add rows, upload.', 'Owner › Stock: items with no price and items to order, with email.', 'The app now updates itself when you open it.'];
+const WHATS_NEW = ['Product upload: a code already used for a different product gets the next free MN number, so nothing is overwritten.', 'Billing in 2 steps: add items first, then tap <b>Payment ›</b>. The item list is never hidden.', 'Opens much faster.', 'Product codes are given automatically. Scan a box barcode in Items to add or edit a product.', 'Admin › Products: download the product list to Excel, add rows, upload.', 'Owner › Stock: items with no price and items to order, with email.', 'The app now updates itself when you open it.'];
 (async () => {
   const sess = store.get('mn.sess', null), seen = store.get('mn.appver', '');
   if ((seen || sess) && seen !== APP_VER) setTimeout(() => modal(`<h2 style="margin-top:0">✨ App updated to ${APP_VER}</h2><ul style="padding-left:18px;line-height:1.5">${WHATS_NEW.map(x => `<li>${x}</li>`).join('')}</ul><div class="row" style="margin-top:12px"><button class="btn pri grow" data-close="null">OK</button></div>`), 600);
