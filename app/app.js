@@ -1195,13 +1195,13 @@ function parseBook(wb) {
     let h = -1; for (let r = 0; r < Math.min(8, a.length); r++) if (a[r].some(v => String(v).trim().toLowerCase() === 'code')) { h = r; break; }
     if (h < 0) return;
     const hd = a[h].map(v => String(v).trim().toLowerCase()), col = (...ks) => hd.findIndex(x => ks.some(k => x.startsWith(k)));
-    const ci = col('code'), di = col('description', 'product', 'item', 'name'), si = col('stock'), pi = col('selling', 'price', 'rate'), ri = col('rack'), hi = col('hsn'), bi = col('barcode', 'ean'), ui = col('supplier');
+    const ci = col('code'), di = col('description', 'product', 'item', 'name'), si = col('stock'), pi = col('selling', 'price', 'rate'), ri = col('rack'), hi = col('hsn'), bi = col('barcode', 'ean'), ui = col('supplier'), gi = col('gst');
     if (ci < 0 || pi < 0) return;
     for (let r = h + 1; r < a.length; r++) {
       const row = a[r], c = String(row[ci] ?? '').trim(), nm = di >= 0 ? String(row[di] ?? '').split('\n')[0].replace(/\s+/g, ' ').trim() : '';
       if (!c && !nm) continue;
       if (!c && /^(note|new items|leave)/i.test(nm)) continue;
-      out.push({ c, n: nm, p: Number(String(row[pi]).replace(/[₹,\s]/g, '')) || 0, stk: si >= 0 && row[si] !== '' && row[si] != null ? Number(row[si]) : '', rk: ri >= 0 ? String(row[ri]).trim() : '', hs: hi >= 0 ? String(row[hi]).trim() : '', bc: bi >= 0 ? String(row[bi] ?? '').trim() : '', sup: ui >= 0 && String(row[ui] ?? '').trim() ? String(row[ui]).trim() : name.trim().replace(/\s*\(\d+\)$/, '') });
+      out.push({ c, n: nm, p: Number(String(row[pi]).replace(/[₹,\s]/g, '')) || 0, stk: si >= 0 && row[si] !== '' && row[si] != null ? Number(row[si]) : '', rk: ri >= 0 ? String(row[ri]).trim() : '', hs: hi >= 0 ? String(row[hi]).trim() : '', bc: bi >= 0 ? String(row[bi] ?? '').trim() : '', g: gi >= 0 && String(row[gi] ?? '').trim() !== '' ? String(row[gi]).replace('%', '').trim() : '', sup: ui >= 0 && String(row[ui] ?? '').trim() ? String(row[ui]).trim() : name.trim().replace(/\s*\(\d+\)$/, '') });
     }
   });
   // The same code can appear on two sheets (e.g. "JSS" and a copy "JSS (2)"): merge them, filling blanks from the other copy.
@@ -1209,7 +1209,7 @@ function parseBook(wb) {
   out.forEach((r, i) => {
     const k = r.c ? r.c.toUpperCase().replace(/\s+/g, '') : '#new' + i, o = by.get(k);
     if (!o) { by.set(k, r); return; }
-    if (!o.p && r.p) o.p = r.p; if (o.stk === '' && r.stk !== '') o.stk = r.stk; if (!o.n && r.n) o.n = r.n; if (!o.rk && r.rk) o.rk = r.rk; if (!o.hs && r.hs) o.hs = r.hs;
+    if (!o.p && r.p) o.p = r.p; if (o.g === '' && r.g !== '') o.g = r.g; if (o.stk === '' && r.stk !== '') o.stk = r.stk; if (!o.n && r.n) o.n = r.n; if (!o.rk && r.rk) o.rk = r.rk; if (!o.hs && r.hs) o.hs = r.hs;
   });
   return [...by.values()];
 }
@@ -1236,7 +1236,7 @@ async function adminProducts() {
         ${clash.moved.length ? `<div class="note"><b>${clash.moved.length} code(s) in the file are already used in the app for a different product.</b> They are added with the next free numbers instead, so nothing is overwritten:${tbl(['File code', 'In the file', 'Already in the app', 'New code'], clash.moved.map(m => `<tr><td>${esc(m.from)}</td><td>${esc(m.file.slice(0, 34))}</td><td>${esc(m.app.slice(0, 34))}</td><td><b>${esc(m.to)}</b></td></tr>`).join(''))}</div>` : ''}
         ${clash.repeats.length ? `<div class="note"><b>Possible repeats:</b> ${clash.repeats.map(x => `${esc(x.c)} "${esc(x.n.slice(0, 30))}" has the same name as ${esc(x.same)}`).join('; ')}.</div>` : ''}
         ${d.changes ? `<details open><summary><b>Price, rack, HSN, photo changes (${d.changes})</b></summary>${tbl(['Code', 'Item', 'What changes'], d.changeList.map(c => `<tr><td>${esc(c.c)}</td><td>${esc(c.n.slice(0, 40))}</td><td>${Object.keys(c.ch).map(k => `${k}: ${f(c.ch[k][0])} → <b>${f(c.ch[k][1])}</b>`).join('<br>')}</td></tr>`).join(''))}</details>` : ''}
-        ${d.adds ? `<details open><summary><b>New items (${d.adds})</b> · category is a best guess, fix it later in Items</summary>${tbl(['Code', 'Name', 'Price', 'Stock', 'Category'], d.addList.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.n.slice(0, 40))}</td><td>${money(x.p)}</td><td>${x.stk}</td><td>${esc(x.k)}</td></tr>`).join(''))}</details>` : ''}
+        ${d.adds ? `<details open><summary><b>New items (${d.adds})</b> · category is a best guess, fix it later in Items</summary>${d.noPrice ? `<div class="note">${d.noPrice} new item(s) have no selling price yet. They are added now and listed in Owner › Stock; they can be billed once you set the price in Items › Edit.</div>` : ''}${tbl(['Code', 'Name', 'Price', 'GST', 'Stock', 'Category'], d.addList.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.n.slice(0, 40))}</td><td>${x.p > 0 ? money(x.p) : '<span class="warn">no price</span>'}</td><td>${x.g != null ? x.g + '%' : '18% <span class="mute">(default)</span>'}</td><td>${x.stk}</td><td>${esc(x.k)}</td></tr>`).join(''))}</details>` : ''}
         ${d.counts ? `<details><summary><b>Stock in the file differs from the app (${d.counts})</b></summary>${tbl(['Code', 'Item', 'App', 'File'], d.countList.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.n.slice(0, 40))}</td><td>${x.from}</td><td>${x.to}${x.ok ? '' : ' <span class="warn">too low</span>'}</td></tr>`).join(''))}</details>` : ''}
         ${d.skipped.length ? `<details><summary><b>Skipped (${d.skipped.length})</b></summary>${d.skipped.map(x => `<div class="small">${esc(x.c)}: ${esc(x.why)}</div>`).join('')}</details>` : ''}
         <label style="display:flex;gap:8px;align-items:center;color:inherit"><input id="xn" type="checkbox" style="width:auto;min-height:0" ${$('#xn')?.checked ? 'checked' : ''}> Also replace product names with the file's descriptions</label>
@@ -1366,7 +1366,7 @@ if ('serviceWorker' in navigator && !DEMO && location.protocol === 'https:') {
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtl && !reloaded) { reloaded = true; location.reload(); } });   // the bill in progress is saved on the phone
 }
-const APP_VER = '1.5.2';
+const APP_VER = '1.6';
 /* Update check: version.json on the website names the newest version. Checked when the app opens,
  * every time it comes back to the front, and every 5 minutes. A newer one reloads the app at once
  * (the bill in progress is kept on the phone), so nobody has to log out or reinstall. */
@@ -1387,7 +1387,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 addEventListener('focus', () => checkVersion());
 setInterval(() => { if (document.visibilityState === 'visible') checkVersion(true); }, 300000);
 setTimeout(() => checkVersion(), 1500);
-const WHATS_NEW = ['Product upload: a code already used for a different product gets the next free MN number, so nothing is overwritten.', 'Billing in 2 steps: add items first, then tap <b>Payment ›</b>. The item list is never hidden.', 'Opens much faster.', 'Product codes are given automatically. Scan a box barcode in Items to add or edit a product.', 'Admin › Products: download the product list to Excel, add rows, upload.', 'Owner › Stock: items with no price and items to order, with email.', 'The app now updates itself when you open it.'];
+const WHATS_NEW = ['Product upload reads the GST % of each item (from the supplier invoice), and new items can be added before the price is known.', 'Product upload: a code already used for a different product gets the next free MN number, so nothing is overwritten.', 'Billing in 2 steps: add items first, then tap <b>Payment ›</b>. The item list is never hidden.', 'Opens much faster.', 'Product codes are given automatically. Scan a box barcode in Items to add or edit a product.', 'Admin › Products: download the product list to Excel, add rows, upload.', 'Owner › Stock: items with no price and items to order, with email.', 'The app now updates itself when you open it.'];
 (async () => {
   const sess = store.get('mn.sess', null), seen = store.get('mn.appver', '');
   if ((seen || sess) && seen !== APP_VER) setTimeout(() => modal(`<h2 style="margin-top:0">✨ App updated to ${APP_VER}</h2><ul style="padding-left:18px;line-height:1.5">${WHATS_NEW.map(x => `<li>${x}</li>`).join('')}</ul><div class="row" style="margin-top:12px"><button class="btn pri grow" data-close="null">OK</button></div>`), 600);
