@@ -43,7 +43,7 @@
     me: u => ({ user: { username: u.username, name: u.name, role: u.role }, config: config() }),
     logout: (u, p, tok) => { delete state.tokens[tok]; return {}; },
     pin_change: u => { const rec = USERS.find(x => x.username === u.username); rec.pin = 'changed'; return {}; },
-    catalogue: (u, p) => (p.ver === state.ver && !p.force) ? { same: true, ver: state.ver } : { ver: state.ver, products: state.products, top: state.products.slice(0, 12).map(x => x.c) },
+    catalogue: (u, p) => (p.ver === state.ver && !p.force) ? { same: true, ver: state.ver, codes: codes() } : { ver: state.ver, products: state.products, top: state.products.slice(0, 12).map(x => x.c), codes: codes() },
     stock: () => ({ at: new Date().toISOString(), s: state.stock }),
     customers: () => state.customers,
     customer_add: (u, p) => { state.customers.push({ n: p.name, ph: p.phone || '' }); return state.customers; },
@@ -205,7 +205,8 @@
     backup_now: () => ({ name: 'Metro Nexora backup (demo)' }),
     settings_get: () => state.cfg, settings_set: (u, p) => { if (p.upiId != null && p.upiId && !/^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9.-]{2,40}$/.test(p.upiId)) err('UPI ID looks wrong.'); return Object.assign(state.cfg, p); }
   };
-  const config = () => ({ shop: 'Metro Nexora', gstin: '33ACIFM9066G1ZZ', modes: MODES, types: ['Sale', 'Return', 'Exchange'], gstRates: [0, 5, 12, 18, 28], width: 80, categories: [...new Set((state.products || []).map(p => p.k))].filter(k => k && k !== 'CHECK' && k !== 'Combos' && k !== 'Batteries').sort(), maxDisc: 15, bigBill: 20000, defaultReorder: 2, version: 'demo', upiId: state.cfg.upiId, upiName: state.cfg.upiName });
+  const codes = () => Number(localStorage.getItem('mn.demoCodes')) || 1;
+  const config = () => ({ shop: 'Metro Nexora', gstin: '33ACIFM9066G1ZZ', modes: MODES, types: ['Sale', 'Return', 'Exchange'], gstRates: [0, 5, 12, 18, 28], width: 80, categories: [...new Set((state.products || []).map(p => p.k))].filter(k => k && k !== 'CHECK' && k !== 'Combos' && k !== 'Batteries').sort(), maxDisc: 15, bigBill: 20000, defaultReorder: 2, version: 'demo', upiId: state.cfg.upiId, upiName: state.cfg.upiName, codes: codes() });
 
   window.MN_MOCK = {
     async login(username, pin) {

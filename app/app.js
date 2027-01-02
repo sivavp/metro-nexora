@@ -26,8 +26,12 @@ async function rawPost(body, timeout = 25000) {
 }
 async function call(action, p = {}) {
   if (DEMO) { try { return await window.MN_MOCK.call(action, p, token); } catch (e) { if (e.code === 'AUTH') authLost(); throw new ApiError(e.message, e.code); } }
-  const j = await rawPost({ action, p, token, dev });
-  if (!j.ok) { if (j.code === 'AUTH') authLost(); throw new ApiError(j.error, j.code); }
+  const j = await rawPost({ action, p: Object.assign({ codes: S.codes || 1 }, p), token, dev });
+  if (!j.ok) {
+    if (j.code === 'AUTH') authLost();
+    if (j.code === 'RELOAD') setTimeout(() => refreshCatalogue(true), 0);   // product codes changed on the server: drop the cart, load the new list
+    throw new ApiError(j.error, j.code);
+  }
   return j.data;
 }
 async function doLogin(username, pin) {
@@ -39,7 +43,7 @@ async function doLogin(username, pin) {
 
 /* ------------------------------ state ------------------------------ */
 const S = {
-  user: null, config: null, cat: store.get('mn.cat', null), stock: { s: {} }, tab: 'bill',
+  user: null, config: null, cat: store.get('mn.cat', null), codes: store.get('mn.codes', 0), stock: { s: {} }, tab: 'bill',
   cart: Object.assign(newCart(), store.get('mn.cart', null) || {}), bills: [], customers: [], notice: ''
 };
 function newCart() { return { cid: uid(), type: 'Sale', mode: '', split: false, pays: [], deals: [], final: '', customer: '', phone: '', lines: [], force: {} }; }
@@ -223,9 +227,24 @@ function fillPhotos(products) {
   if (!photoSet) return;
   (products || []).forEach(p => { if (!p.i) { const k = String(p.c).toUpperCase().replace(/\s+/g, ''); if (photoSet.has(k)) p.i = 'img/p/' + k + '.jpg'; } });
 }
+/* Product-code set (server CODES_EPOCH). When the codes are renumbered the set goes up: the saved unfinished
+ * bill and the saved product list were made with the old codes, so both are dropped and the new list is loaded. */
+function syncCodes(e) {
+  e = Number(e) || 0; if (!e || e === S.codes) return false;
+  const drop = !!S.codes || e > 1;
+  S.codes = e; store.set('mn.codes', e);
+  if (!drop) return false;
+  const had = S.cart.lines.length;
+  S.cart = newCart(); saveCart(); S.billStep = 'items';
+  S.cat = null; store.del('mn.cat');
+  if (S.user && S.tab === 'bill') go('bill');
+  toast('Product codes were updated.' + (had ? ' The unsaved bill was cleared. Please add the items again.' : ''), had ? 'bad' : 'ok');
+  return true;
+}
 async function refreshCatalogue(force) {
   try {
-    const [d] = await Promise.all([call('catalogue', { ver: S.cat?.ver, force: !!force }), loadPhotoSet()]);
+    let [d] = await Promise.all([call('catalogue', { ver: S.cat?.ver, force: !!force }), loadPhotoSet()]);
+    if (syncCodes(d.codes) && d.same) d = await call('catalogue', { force: true });
     if (d.same && S.cat && S.cat.products.some(p => !p.i)) { fillPhotos(S.cat.products); S._pmv = -1; if (S.tab === 'bill') renderTiles(); }
     if (!d.same) { S.cat = { ver: d.ver, products: d.products, top: d.top || [] }; fillPhotos(S.cat.products); store.set('mn.cat', S.cat); if (S.tab === 'bill') renderTiles(); if (S.tab === 'items') screenItems(); }
   } catch (e) { if (e.code !== 'AUTH' && !S.cat) toast('Could not load the product list: ' + e.message, 'bad'); }
@@ -1396,7 +1415,7 @@ if ('serviceWorker' in navigator && !DEMO && location.protocol === 'https:') {
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtl && !reloaded) { reloaded = true; location.reload(); } });   // the bill in progress is saved on the phone
 }
-const APP_VER = '1.7';
+const APP_VER = '1.8';
 /* Update check: version.json on the website names the newest version. Checked when the app opens,
  * every time it comes back to the front, and every 5 minutes. A newer one reloads the app at once
  * (the bill in progress is kept on the phone), so nobody has to log out or reinstall. */
@@ -1417,7 +1436,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 addEventListener('focus', () => checkVersion());
 setInterval(() => { if (document.visibilityState === 'visible') checkVersion(true); }, 300000);
 setTimeout(() => checkVersion(), 1500);
-const WHATS_NEW = ['Hide item: admins can hide a product (for example a duplicate code). Hidden items do not show in billing, search, quick add, lists or the shop page. Old bills, stock and prices stay as they are, and Items › Hidden items brings them back.'];
+const WHATS_NEW = ['Product codes now match the 2 Jan 2027 product list. An unfinished bill saved on this phone was cleared, because it used the old codes. Old bills still show the right items.'];
 (async () => {
   const sess = store.get('mn.sess', null), seen = store.get('mn.appver', '');
   if ((seen || sess) && seen !== APP_VER) setTimeout(() => modal(`<h2 style="margin-top:0">✨ App updated to ${APP_VER}</h2><ul style="padding-left:18px;line-height:1.5">${WHATS_NEW.map(x => `<li>${x}</li>`).join('')}</ul><div class="row" style="margin-top:12px"><button class="btn pri grow" data-close="null">OK</button></div>`), 600);
@@ -1428,6 +1447,7 @@ const WHATS_NEW = ['Hide item: admins can hide a product (for example a duplicat
     call('me').then(d => {                                          // then refresh role and settings from the server
       const roleChanged = d.user.role !== S.user.role;
       S.user = d.user; S.config = d.config; store.set('mn.sess', { token, user: d.user, config: d.config });
+      if (syncCodes(d.config?.codes)) refreshCatalogue(true);
       $('#userBtn').textContent = S.user.name.split(' ')[0] + ' · ' + S.user.role;
       if (roleChanged) { buildTabs(); go(S.tab); }
     }).catch(() => { /* AUTH already sends the user to sign in */ });
