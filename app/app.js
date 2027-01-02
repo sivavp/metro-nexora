@@ -236,8 +236,10 @@ async function refreshStock() {
 setInterval(() => { if (S.user && document.visibilityState === 'visible') refreshStock(); }, 60000);
 
 /* ------------------------------ search ------------------------------ */
-function search(q, limit = 8) {
-  const prods = S.cat?.products || [];
+/* Hidden items (h) stay in the catalogue only so old bills keep their names: never offered for billing or in lists. */
+const shown = p => p && !p.h;
+function search(q, limit = 8, all = false) {
+  const prods = (S.cat?.products || []).filter(p => all || !p.h);
   q = q.trim().toLowerCase(); if (!q) return [];
   const toks = q.split(/\s+/);
   const out = [];
@@ -347,12 +349,13 @@ function renderResults() {
 }
 function renderTiles() {
   const box = $('#tiles'); if (!box) return;
-  const top = (S.cat?.top || []).map(c => prodMap()[c.toUpperCase()]).filter(Boolean);
+  const top = (S.cat?.top || []).map(c => prodMap()[c.toUpperCase()]).filter(shown);
   box.innerHTML = top.length ? `<div class="mute small" style="margin:2px 2px 4px">Quick add: best sellers</div><div class="tiles">${top.map(p => `<button class="tile" data-c="${esc(p.c)}">${p.i ? `<img src="${esc(sized(imgUrl(p.i), 300))}" loading="lazy" alt="">` : ''}<b>${esc(p.n)}</b><span>${money(p.p)}</span></button>`).join('')}</div>` : '';
   $$('.tile', box).forEach(el => el.addEventListener('click', () => addToCart(prodMap()[el.dataset.c.toUpperCase()])));
 }
 function addToCart(p, silent) {
   if (!p) return;
+  if (p.h) { toast(p.c + ' is hidden (not for sale). ' + (isAdmin() ? 'Unhide it in Items › Hidden.' : 'Ask the admin.'), 'bad'); return; }
   if (!p.p && !p.x) { toast(p.c + ' has no selling price yet. Ask the admin to set it.', 'bad'); return; }
   const l = S.cart.lines.find(x => x.code === p.c);
   adjustChanged(l ? p.c : null);
@@ -814,13 +817,17 @@ async function scanOnce(title = 'Scan barcode') {
 
 /* ------------------------------ ITEMS ------------------------------ */
 function screenItems() {
-  $('#view').innerHTML = `<div class="row"><input id="iq" placeholder="Search items" autocomplete="off" autocapitalize="none"><button class="btn ghost" id="scanIt" style="white-space:nowrap">Scan</button><button class="btn pri" id="newIt" style="white-space:nowrap">+ New</button></div><div class="card list" id="il" style="margin-top:10px"></div>`;
+  const nHid = (S.cat?.products || []).filter(p => p.h).length; let onlyHid = false;
+  $('#view').innerHTML = `<div class="row"><input id="iq" placeholder="Search items" autocomplete="off" autocapitalize="none"><button class="btn ghost" id="scanIt" style="white-space:nowrap">Scan</button><button class="btn pri" id="newIt" style="white-space:nowrap">+ New</button></div>${isAdmin() && nHid ? `<button class="btn ghost sm" id="hidIt" style="margin-top:8px">Hidden items (${nHid})</button>` : ''}<div class="card list" id="il" style="margin-top:10px"></div>`;
   const draw = () => {
-    const q = $('#iq').value, list = q.trim() ? (findCode(q) && !q.includes(' ') ? [findCode(q)] : search(q, 60)) : (S.cat?.products || []).filter(p => !p.x).slice(0, 80);
-    $('#il').innerHTML = list.length ? list.map(p => `<div class="it" data-c="${esc(p.c)}">${thumb(p)}<div class="grow"><div class="nm">${esc(p.n)}</div><div class="cd">${esc(p.c)} · ${esc(p.k || '')}${p.rk ? ' · ' + esc(p.rk) : ''} · GST ${p.g}%</div></div><div class="right"><b>${p.p ? money(p.p) : '<span class="warn">no price</span>'}</b><div>${stockPill(p)}</div></div></div>`).join('') : '<div class="empty">Nothing found.</div>';
+    const q = $('#iq').value, fc = findCode(q);
+    const list = onlyHid ? (S.cat?.products || []).filter(p => p.h && (!q.trim() || search(q, 999, true).includes(p)))
+      : q.trim() ? (shown(fc) && !q.includes(' ') ? [fc] : search(q, 60)) : (S.cat?.products || []).filter(p => !p.x && !p.h).slice(0, 80);
+    $('#il').innerHTML = list.length ? list.map(p => `<div class="it" data-c="${esc(p.c)}">${thumb(p)}<div class="grow"><div class="nm">${esc(p.n)}</div><div class="cd">${esc(p.c)} · ${esc(p.k || '')}${p.rk ? ' · ' + esc(p.rk) : ''} · GST ${p.g}%</div></div><div class="right"><b>${p.p ? money(p.p) : '<span class="warn">no price</span>'}</b><div>${p.h ? '<span class="pill out">Hidden</span>' : stockPill(p)}</div></div></div>`).join('') : '<div class="empty">Nothing found.</div>';
     $$('#il .it').forEach(el => el.addEventListener('click', () => itemModal(prodMap()[el.dataset.c.toUpperCase()])));
   };
-  $('#iq').addEventListener('input', draw); $('#newIt').addEventListener('click', () => newItemModal()); draw();
+  $('#iq').addEventListener('input', draw); $('#newIt').addEventListener('click', () => newItemModal());
+  $('#hidIt')?.addEventListener('click', () => { onlyHid = !onlyHid; $('#hidIt').textContent = onlyHid ? 'Back to all items' : `Hidden items (${nHid})`; draw(); }); draw();
   $('#scanIt').addEventListener('click', async () => {
     const code = await scanOnce('Scan a product'); if (!code) return;
     const p = findCode(code);
@@ -835,6 +842,7 @@ async function itemModal(p) {
   const a = await modal(`<div class="gal">${ph.length ? `<div class="g-strip">${ph.map((u, n) => `<div class="g-slide"><img src="${esc(sized(imgUrl(u), 1600))}" alt="" data-z="${n}"></div>`).join('')}</div>` : '<div class="g-none">No photo yet</div>'}
     ${ph.length > 1 ? `<div class="g-thumbs">${ph.map((u, n) => `<button data-t="${n}" class="${n ? '' : 'on'}"><img src="${esc(sized(imgUrl(u), 200))}" alt=""></button>`).join('')}</div>` : ''}
     ${ph.length ? '<div class="mute small" style="text-align:center;margin-top:4px">Tap the photo for full screen · swipe for more views</div>' : ''}</div>
+    ${p.h ? '<div class="note" style="margin-top:10px"><b>Hidden item.</b> Not shown in billing, search, quick add or lists. Old bills and stock are unchanged.</div>' : ''}
     <h2 style="margin:10px 0 2px">${esc(p.n)}</h2><div class="mute">${esc(p.c)} · ${esc(p.k || '')}${p.rk ? ' · rack ' + esc(p.rk) : ''}${p.hs ? ' · HSN ' + esc(p.hs) : ''}</div>
     ${p.d ? `<p class="pdet">${esc(p.d)}</p>` : ''}
     <div class="kpis" style="margin:12px 0"><div class="kpi k4"><small>Price</small><b>${p.p ? money(p.p) : '-'}</b></div><div class="kpi k1"><small>In stock</small><b>${p.x ? '-' : st ?? '?'}</b></div></div>
@@ -843,7 +851,8 @@ async function itemModal(p) {
       <div class="phgrid">${ph.map((u, n) => `<div class="phc"><img src="${esc(sized(imgUrl(u), 200))}" alt="">${n ? `<button class="btn ghost sm" data-main="${n}">Make main</button>` : '<span class="pill">Main</span>'}<button class="btn ghost sm" data-drop="${n}">Remove</button></div>`).join('')}</div>
       ${ph.length < 6 ? `<div class="row"><label class="btn ghost sm grow" style="text-align:center;margin:0">Take photo<input type="file" accept="image/*" capture="environment" data-addph hidden></label><label class="btn ghost sm grow" style="text-align:center;margin:0">From gallery<input type="file" accept="image/*" data-addph hidden></label></div>` : ''}
       <div class="mute small" style="margin-top:6px">Use photos you took or got from your supplier. Photos are saved in HD (up to 1600 px).</div><div id="phmsg"></div></details>` : ''}
-    <div class="row" style="margin-top:14px">${isAdmin() ? '<button class="btn ghost grow" data-close="edit">Edit</button>' : ''}${canBill() ? '<button class="btn pri grow" data-close="add">Add to bill</button>' : ''}<button class="btn ghost grow" data-close="null">Close</button></div>`, {
+    <div class="row" style="margin-top:14px">${isAdmin() ? '<button class="btn ghost grow" data-close="edit">Edit</button>' : ''}${canBill() && !p.h ? '<button class="btn pri grow" data-close="add">Add to bill</button>' : ''}<button class="btn ghost grow" data-close="null">Close</button></div>
+    ${adm && !p.x ? `<div class="row" style="margin-top:8px"><button class="btn ghost grow" data-close="${p.h ? 'unhide' : 'hide'}">${p.h ? 'Unhide item' : 'Hide item'}</button></div>` : ''}`, {
     onMount(el, close) {
       const strip = $('.g-strip', el);
       $$('[data-t]', el).forEach(b => b.onclick = () => strip.scrollTo({ left: strip.clientWidth * +b.dataset.t, behavior: 'smooth' }));
@@ -861,7 +870,28 @@ async function itemModal(p) {
   });
   if (a === 'add') { go('bill'); addToCart(p); }
   else if (a === 'edit') editItemModal(p);
+  else if (a === 'hide' || a === 'unhide') hideItemModal(p, a === 'hide');
   else if (a === 'photos') { toast('Photos saved.', 'ok'); await refreshCatalogue(true); itemModal(prodMap()[p.c.toUpperCase()]); }
+}
+/** Admin: hide a product (for example a duplicate code) or bring it back. Nothing is deleted. */
+async function hideItemModal(p, hide) {
+  const r = await modal(`<h2 style="margin-top:0">${hide ? 'Hide' : 'Unhide'} ${esc(p.c)}?</h2><div class="mute small">${esc(p.n)}</div>
+    <p class="small">${hide ? 'It will not show in billing, search, quick add, the item list, order lists or the shop page. Old bills, stock and price stay as they are. You can unhide it any time in Items › Hidden items.' : 'It will show again in billing, search and lists.'}</p>
+    <label>Reason</label><input id="hr" placeholder="${hide ? 'e.g. duplicate of MN080' : 'e.g. back on sale'}">
+    <div id="hm"></div><div class="row" style="margin-top:12px"><button class="btn pri grow" data-go>${hide ? 'Hide item' : 'Unhide item'}</button><button class="btn ghost grow" data-close="null">Cancel</button></div>`, {
+    onMount(el, close) {
+      $('[data-go]', el).onclick = async () => {
+        const why = $('#hr', el).value.trim(); if (why.length < 3) { $('#hm', el).innerHTML = '<div class="err">Write the reason.</div>'; return; }
+        $('[data-go]', el).disabled = true;
+        try { await call('product_hide', { code: p.c, hide, reason: why }); close('ok'); }
+        catch (e) { $('[data-go]', el).disabled = false; $('#hm', el).innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+      };
+    }
+  });
+  if (r !== 'ok') return;
+  toast(p.c + (hide ? ' hidden.' : ' is back.'), 'ok'); await refreshCatalogue(true);
+  S.cart.lines = S.cart.lines.filter(l => !prodMap()[l.code.toUpperCase()]?.h); saveCart();
+  if (S.tab === 'items') screenItems();
 }
 /* Full-screen photo: tap to zoom in/out, drag to look around, arrows for other views. */
 function zoomView(list, n) {
@@ -1151,7 +1181,7 @@ async function downloadProducts() {
   await refreshCatalogue(true); await refreshStock();
   await loadScript('vendor/xlsx.mini.min.js');
   const head = ['Code', 'Description', 'Category', 'Selling price', 'GST %', 'Stock now', 'Rack', 'HSN', 'Barcode', 'Supplier'];
-  const prods = (S.cat?.products || []).filter(p => !p.x).slice().sort((a, b) => (parseInt(a.c.slice(2)) || 0) - (parseInt(b.c.slice(2)) || 0));
+  const prods = (S.cat?.products || []).filter(p => !p.x && !p.h).slice().sort((a, b) => (parseInt(a.c.slice(2)) || 0) - (parseInt(b.c.slice(2)) || 0));
   const rows = prods.map(p => [p.c, p.n, p.k || '', p.p || '', p.g, stockOf(p.c) ?? '', p.rk || '', p.hs || '', p.b || '', p.s || '']);
   rows.push([]); rows.push(['', 'NEW ITEMS: type below. Leave Code empty, the app gives ' + nextFreeCode() + ' onwards.']);
   for (let i = 0; i < 30; i++) rows.push(['', '', '', '', 18]);
@@ -1366,7 +1396,7 @@ if ('serviceWorker' in navigator && !DEMO && location.protocol === 'https:') {
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtl && !reloaded) { reloaded = true; location.reload(); } });   // the bill in progress is saved on the phone
 }
-const APP_VER = '1.6';
+const APP_VER = '1.7';
 /* Update check: version.json on the website names the newest version. Checked when the app opens,
  * every time it comes back to the front, and every 5 minutes. A newer one reloads the app at once
  * (the bill in progress is kept on the phone), so nobody has to log out or reinstall. */
@@ -1387,7 +1417,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 addEventListener('focus', () => checkVersion());
 setInterval(() => { if (document.visibilityState === 'visible') checkVersion(true); }, 300000);
 setTimeout(() => checkVersion(), 1500);
-const WHATS_NEW = ['Product upload reads the GST % of each item (from the supplier invoice), and new items can be added before the price is known.', 'Product upload: a code already used for a different product gets the next free MN number, so nothing is overwritten.', 'Billing in 2 steps: add items first, then tap <b>Payment ›</b>. The item list is never hidden.', 'Opens much faster.', 'Product codes are given automatically. Scan a box barcode in Items to add or edit a product.', 'Admin › Products: download the product list to Excel, add rows, upload.', 'Owner › Stock: items with no price and items to order, with email.', 'The app now updates itself when you open it.'];
+const WHATS_NEW = ['Hide item: admins can hide a product (for example a duplicate code). Hidden items do not show in billing, search, quick add, lists or the shop page. Old bills, stock and prices stay as they are, and Items › Hidden items brings them back.'];
 (async () => {
   const sess = store.get('mn.sess', null), seen = store.get('mn.appver', '');
   if ((seen || sess) && seen !== APP_VER) setTimeout(() => modal(`<h2 style="margin-top:0">✨ App updated to ${APP_VER}</h2><ul style="padding-left:18px;line-height:1.5">${WHATS_NEW.map(x => `<li>${x}</li>`).join('')}</ul><div class="row" style="margin-top:12px"><button class="btn pri grow" data-close="null">OK</button></div>`), 600);

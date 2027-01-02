@@ -150,6 +150,14 @@
       state.products.push({ c: code, n: p.name, p: Number(p.price), g: Number(p.gst), k: p.category, r: 2, x: 0 }); state.stock[code] = Number(p.opening) || 0; state.ver++;
       log(u, 'PRODUCT_ADD', code, { name: p.name }); return { code, name: p.name, price: Number(p.price) };
     },
+    product_hide(u, p) {
+      if ((p.reason || '').trim().length < 3) err('Write the reason (for example: duplicate of MN080).');
+      const x = state.products.find(q => q.c === p.code); if (!x) err('No such product.');
+      if (x.x) err('This item cannot be hidden.');
+      if (!!x.h === !!p.hide) return { code: x.c, hidden: !!p.hide, same: true };
+      if (p.hide) x.h = 1; else delete x.h; state.ver++;
+      log(u, p.hide ? 'PRODUCT_HIDE' : 'PRODUCT_UNHIDE', x.c, { why: p.reason }); return { code: x.c, hidden: !!p.hide };
+    },
     product_update(u, p) {
       if ((p.reason || '').trim().length < 3) err('Write the reason for this change.');
       const x = state.products.find(q => q.c === p.code); if (!x) err('No such product.');
@@ -210,7 +218,7 @@
     async call(action, p, token) {
       await load(); await new Promise(r => setTimeout(r, 120));
       const u = user(token); if (!u) err('Please sign in again.', 'AUTH');
-      if (action === 'catalogue_public') return { updated: ymd(now()), items: state.products.filter(x => !x.x).map(x => ({ c: x.c, n: x.n, k: x.k, p: x.p, a: state.stock[x.c] > 0 ? 1 : 0 })) };
+      if (action === 'catalogue_public') return { updated: ymd(now()), items: state.products.filter(x => !x.x && !x.h).map(x => ({ c: x.c, n: x.n, k: x.k, p: x.p, a: state.stock[x.c] > 0 ? 1 : 0 })) };
       const ok = rules[u.role]; if (!(ok[0] === '*' || ok.includes(action)) || (/^owner_/.test(action) && u.role !== 'owner')) { log(u, 'DENIED', action, {}); err('Your login is not allowed to do this.', 'DENIED'); }
       const f = H[action]; if (!f) err('Unknown request.', 'BAD');
       return JSON.parse(JSON.stringify(f(u, p || {}, token)));
